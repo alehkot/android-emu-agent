@@ -1054,7 +1054,7 @@ class TestEmulatorSnapshot:
     @pytest.mark.asyncio
     async def test_wait_for_emulator_ready(self) -> None:
         """Should wait for ADB and boot completion after restart."""
-        from android_emu_agent.device.manager import DeviceManager
+        from android_emu_agent.device.manager import DeviceInfo, DeviceManager
 
         manager = DeviceManager()
         completed = [
@@ -1063,9 +1063,11 @@ class TestEmulatorSnapshot:
             subprocess.CompletedProcess(args=[], returncode=0, stdout="1\n", stderr=""),
         ]
 
+        target = DeviceInfo("emulator-5554", "Target", 35, False, True)
+        discover = AsyncMock(return_value=target)
         with (
             patch.object(manager, "_run_adb", AsyncMock(side_effect=completed)) as mock_run_adb,
-            patch.object(manager, "refresh", AsyncMock()) as mock_refresh,
+            patch.object(manager, "_discover_devices", discover),
             patch("asyncio.sleep", AsyncMock()) as mock_sleep,
         ):
             await manager._wait_for_emulator_ready("emulator-5554", timeout_s=5.0)
@@ -1079,7 +1081,7 @@ class TestEmulatorSnapshot:
         budgets = [c.kwargs["timeout_s"] for c in mock_run_adb.await_args_list]
         assert budgets == sorted(budgets, reverse=True)
         assert all(5.0 < seconds <= 10.0 for seconds in budgets)
-        mock_refresh.assert_awaited_once()
+        discover.assert_awaited_once_with(only_serial="emulator-5554")
         mock_sleep.assert_awaited_once()
 
     @pytest.mark.asyncio

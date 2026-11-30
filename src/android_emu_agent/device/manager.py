@@ -853,8 +853,8 @@ class DeviceManager:
             reason = (exc.stderr or exc.stdout or str(exc)).strip()
             raise adb_command_error(" ".join(args), reason) from exc
 
-    async def _discover_devices(self) -> None:
-        """Discover connected ADB devices."""
+    async def _discover_devices(self, *, only_serial: str | None = None) -> DeviceInfo | None:
+        """Discover ADB devices, or register and return only the requested serial."""
         from adbutils import adb
 
         def _list() -> list[AdbDevice]:
@@ -864,6 +864,8 @@ class DeviceManager:
         discovered: dict[str, AdbDevice] = {}
         for dev in devices:
             serial = dev.serial
+            if only_serial is not None and serial != only_serial:
+                continue
             if not serial:
                 logger.warning("device_missing_serial")
                 continue
@@ -900,6 +902,10 @@ class DeviceManager:
                     logger.info("device_discovered", serial=serial, model=info.model)
                 self._adb_devices[serial] = dev
 
+            if only_serial is not None:
+                # A targeted refresh is not a global cache reconciliation.
+                return self._devices.get(only_serial) if only_serial in discovered else None
+
             # Remove disconnected devices
             disconnected = set(self._devices.keys()) - set(discovered)
             for serial in disconnected:
@@ -907,6 +913,7 @@ class DeviceManager:
                 self._adb_devices.pop(serial, None)
                 self._u2_devices.pop(serial, None)
                 logger.info("device_disconnected", serial=serial)
+        return None
 
     async def _build_device_info(self, device: AdbDevice) -> DeviceInfo:
         """Build DeviceInfo from adb device."""
@@ -1237,10 +1244,11 @@ class DeviceManager:
         try:
             async with readiness:
                 await self._run_adb(serial, ["wait-for-device"], timeout_s=adb_budget())
-                last_context.update(stage="boot-property", property="sys.boot_completed")
+                last_context["property"] = "sys.boot_completed"
                 while True:
                     if loop.time() >= deadline:
                         raise timeout_error(operation, timeout_ms, last_context)
+                    last_context["stage"] = "boot-property"
                     try:
                         result = await self._run_adb(
                             serial,
@@ -1255,10 +1263,13 @@ class DeviceManager:
                         last_context["boot_completed"] = boot_completed
                         if boot_completed == "1":
                             last_context["stage"] = "refresh"
-                            await self.refresh()
+                            target = await self._discover_devices(only_serial=serial)
+                            if target is None:
+                                last_context["reason"] = "target was not registered after boot"
                             if loop.time() >= deadline:
                                 raise timeout_error(operation, timeout_ms, last_context)
-                            return
+                            if target is not None:
+                                return
 
                     await asyncio.sleep(EMULATOR_BOOT_POLL_INTERVAL_S)
         except TimeoutError as exc:
