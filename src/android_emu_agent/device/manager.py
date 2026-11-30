@@ -853,14 +853,18 @@ class DeviceManager:
             reason = (exc.stderr or exc.stdout or str(exc)).strip()
             raise adb_command_error(" ".join(args), reason) from exc
 
-    async def _discover_devices(self, *, only_serial: str | None = None) -> DeviceInfo | None:
-        """Discover ADB devices, or register and return only the requested serial."""
+    async def _list_adb_devices(self) -> list[AdbDevice]:
+        """List ADB devices without probing their metadata."""
         from adbutils import adb
 
         def _list() -> list[AdbDevice]:
             return list(adb.device_list())
 
-        devices = await asyncio.to_thread(_list)
+        return await asyncio.to_thread(_list)
+
+    async def _discover_devices(self, *, only_serial: str | None = None) -> DeviceInfo | None:
+        """Discover ADB devices, or register and return only the requested serial."""
+        devices = await self._list_adb_devices()
         discovered: dict[str, AdbDevice] = {}
         for dev in devices:
             serial = dev.serial
@@ -1213,16 +1217,30 @@ class DeviceManager:
         timeout_ms = timeout_s * 1000
         last_context: dict[str, Any] = {"serial": serial}
 
-        while True:
-            current_serials = await self._list_running_emulator_serials()
-            last_context["running_emulators"] = sorted(current_serials)
-            if serial not in current_serials:
-                return
+        confirmation = asyncio.timeout_at(deadline)
+        try:
+            async with confirmation:
+                while True:
+                    # ADB's device list is enough to confirm this serial is gone.
+                    # Do not run metadata probes or reconcile unrelated device caches.
+                    devices = await self._list_adb_devices()
+                    running = {dev.serial for dev in devices if dev.serial}
+                    if serial not in running:
+                        async with self._lock:
+                            if self._devices.pop(serial, None) is not None:
+                                logger.info("device_disconnected", serial=serial)
+                            self._adb_devices.pop(serial, None)
+                            self._u2_devices.pop(serial, None)
+                        return
 
-            if loop.time() >= deadline:
-                raise timeout_error(operation, timeout_ms, last_context)
-
-            await asyncio.sleep(EMULATOR_BOOT_POLL_INTERVAL_S)
+                    last_context["running_emulators"] = sorted(
+                        candidate for candidate in running if candidate.startswith("emulator-")
+                    )
+                    await asyncio.sleep(EMULATOR_BOOT_POLL_INTERVAL_S)
+        except TimeoutError as exc:
+            if not confirmation.expired():
+                raise
+            raise timeout_error(operation, timeout_ms, last_context) from exc
 
     async def _wait_for_emulator_ready(
         self, serial: str, *, timeout_s: float = EMULATOR_RESTART_TIMEOUT_S
