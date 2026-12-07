@@ -521,15 +521,22 @@ compatible alias.
 - `emulator list-avds` List AVDs known to the Android emulator CLI.
 - `emulator start <avd_name>` Start an AVD and wait for boot by default.
 - `emulator start <avd_name> --port <port>` Use an even fixed console port from 5554 through 5584.
-  A port already listed by ADB is rejected before launch, including with `--no-wait-boot`;
-  choose a free port or omit `--port` for automatic selection. Existing emulators are untouched.
+  The agent rejects a matching online emulator before launch, even with `--no-wait-boot`.
+  This does not check whether the host ports are free. Choose a free port or omit `--port`
+  for automatic selection. Existing emulators are untouched.
 - `emulator start <avd_name> --snapshot <name> --no-snapshot-save` Start from a named snapshot
   without saving Quick Boot state on exit.
 - `emulator start <avd_name> --cold-boot` Start without loading Quick Boot or snapshot state.
-- `emulator stop <serial>` Stop a running emulator cleanly.
+- `emulator stop <serial>` Request shutdown, then wait until that serial leaves the agent’s
+  list of online ADB devices. `adb devices -l` can still show the serial as `offline`.
+  Success does not confirm that the host process exited or released its ports. Before
+  restarting on the same fixed port, check that the [console and ADB ports][emulator-ports]
+  are both free on the host.
 - `emulator snapshot save <serial> <name>` Save emulator snapshot.
 - `emulator snapshot restore <serial> <name>` Restore emulator snapshot and restart the emulator by
   default. Use `--no-restart` for a live console load.
+
+[emulator-ports]: https://developer.android.com/studio/run/emulator-commandline
 
 Snapshot names accept 1-128 letters, digits, dots, underscores, or hyphens. Spaces and line breaks
 are rejected before the emulator console is contacted. When the console requests authentication,
