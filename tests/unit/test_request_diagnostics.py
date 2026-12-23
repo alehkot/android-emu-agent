@@ -108,6 +108,20 @@ def test_error_response_logs_redacted_request_payload(tmp_path: Path) -> None:
     assert events[0]["error"]["code"] == "ERR_SESSION_EXPIRED"
 
 
+def test_unexpected_exception_becomes_an_error_response(tmp_path: Path) -> None:
+    """A failure that no endpoint handles should still reach the CLI as an error it can print."""
+    failure = patch.object(DummyDeviceManager, "list_devices", side_effect=OSError("disk full"))
+    with _client_with_core(tmp_path) as (client, diagnostics), failure:
+        response = client.get("/devices")
+
+    assert response.status_code == 500
+    payload = response.json()
+    assert payload["error"]["code"] == "ERR_DAEMON_INTERNAL"
+    assert "disk full" in payload["error"]["message"]
+    [event] = _read_events(diagnostics.path)
+    assert event["diagnostic_id"] == payload["diagnostic_id"]
+
+
 @pytest.mark.asyncio
 async def test_set_text_payload_is_not_persisted(tmp_path: Path) -> None:
     """Typed input should be redacted even though its key is only 'text'."""

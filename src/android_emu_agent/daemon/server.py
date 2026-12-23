@@ -123,6 +123,7 @@ from android_emu_agent.device.manager import Orientation
 from android_emu_agent.errors import (
     AgentError,
     ambiguous_selector_error,
+    daemon_internal_error,
     device_offline_error,
     log_follow_unsupported_error,
     not_editable_error,
@@ -201,14 +202,14 @@ async def diagnostics_middleware(request: Request, call_next: Any) -> Response:
     response: Response
     try:
         response = await call_next(request)
-    except Exception:
+    except Exception as exc:
         logger.exception(
             "request_unhandled_exception",
             diagnostic_id=diagnostic_id,
             method=request.method,
             path=request.url.path,
         )
-        raise
+        response = _error_response(daemon_internal_error(repr(exc)), status_code=500)
 
     response, payload = await _response_with_diagnostic_id(response, diagnostic_id)
     payload = payload or {}

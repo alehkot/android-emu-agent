@@ -35,8 +35,8 @@ Stop and report instead of retrying:
 
 - `ERR_DEVICE_OFFLINE` — the device is disconnected or does not respond
 - `ERR_SESSION_EXPIRED` — the session no longer exists; start a new one
-- `ERR_DAEMON_OFFLINE`, `ERR_DAEMON_TIMEOUT` — the command may have run all the same. Check its
-  effect before you repeat it, or "Pay" could be pressed twice.
+- `ERR_DAEMON_OFFLINE`, `ERR_DAEMON_TIMEOUT`, `ERR_DAEMON_INTERNAL` — the command may have run all
+  the same. Check its effect before you repeat it, or "Pay" could be pressed twice.
 
 ## Level 1: Re-snapshot Recovery (Automatic)
 

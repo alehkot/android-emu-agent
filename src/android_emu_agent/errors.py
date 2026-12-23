@@ -329,6 +329,19 @@ def daemon_timeout_error(request: str, timeout_seconds: float | None) -> AgentEr
     )
 
 
+def daemon_internal_error(reason: str) -> AgentError:
+    """Create error for a failure in the daemon that no handler expected."""
+    return AgentError(
+        code="ERR_DAEMON_INTERNAL",
+        message=f"Unexpected error in the daemon: {reason}",
+        context={"reason": reason},
+        remediation=(
+            "Inspect ~/.android-emu-agent/daemon.log. The command may have run in part, so "
+            "check its effect before repeating it."
+        ),
+    )
+
+
 def daemon_identity_error(pid: int) -> AgentError:
     """Create error when a PID file cannot be tied to the live daemon socket."""
     return AgentError(

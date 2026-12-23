@@ -41,7 +41,7 @@ Every error prints a `Hint:` with the next step (`error.remediation` in JSON). F
 | `ERR_DEVICE_OFFLINE`                                                               | See Device Not Appearing                                                                                        |
 | `ERR_SESSION_EXPIRED`                                                              | The session no longer exists: `session start --device <serial>`                                                 |
 | `ERR_DAEMON_START_FAILED`, `ERR_DAEMON_STOP_TIMEOUT`, `ERR_DAEMON_IDENTITY`        | See Daemon Won't Start                                                                                          |
-| `ERR_DAEMON_OFFLINE`, `ERR_DAEMON_TIMEOUT`                                         | The command may have run all the same. Check its effect before you repeat it                                    |
+| `ERR_DAEMON_OFFLINE`, `ERR_DAEMON_TIMEOUT`, `ERR_DAEMON_INTERNAL`                  | The command may have run all the same. Check its effect before you repeat it                                    |
 
 ## Daemon Won't Start
 

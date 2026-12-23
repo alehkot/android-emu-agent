@@ -248,6 +248,7 @@ android-emu-agent daemon status --json
 | `ERR_AMBIGUOUS_SELECTOR`     | A single-target selector matched many nodes  | Add filters or use a fresh `^ref`                           |
 | `ERR_DAEMON_OFFLINE`         | The connection to the daemon was lost        | Check the effect of the command before you repeat it        |
 | `ERR_DAEMON_TIMEOUT`         | The daemon did not answer in time            | Check the effect of the command before you repeat it        |
+| `ERR_DAEMON_INTERNAL`        | The daemon hit an unexpected error           | Check the daemon log and the effect of the command          |
 | `ERR_DAEMON_START_FAILED`    | New daemon exited or did not become healthy  | Inspect daemon logs and `daemon status` before retrying     |
 | `ERR_DAEMON_IDENTITY`        | A live PID does not own the daemon socket    | Inspect the daemon log and process before manual cleanup    |
 | `ERR_DAEMON_STOP_TIMEOUT`    | Daemon still running after the stop wait     | Check `daemon status`, then the daemon log if it persists   |
