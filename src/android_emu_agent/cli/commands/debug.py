@@ -68,7 +68,7 @@ def debug_attach(
     keep_suspended: bool = typer.Option(
         False,
         "--keep-suspended",
-        help="Do not auto-resume a fully suspended VM on attach",
+        help="Keep the whole app stopped after attaching, until 'debug resume'",
     ),
     json_output: bool = typer.Option(False, "--json", help="Output JSON"),
 ) -> None:

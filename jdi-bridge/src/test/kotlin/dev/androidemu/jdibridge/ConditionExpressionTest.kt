@@ -69,6 +69,18 @@ class ConditionExpressionTest {
     }
 
     @Test
+    fun `numbers can be negative and large integers are exact`() {
+        val negative = ConditionExpression.parse("(n >= -2 && n < -0.5) && !(n == -1.5)")
+        assertTrue(negative.evaluate { ConditionExpression.RuntimeValue.Number(-1.0, -1) })
+        assertFalse(negative.evaluate { ConditionExpression.RuntimeValue.Number(-1.5) })
+
+        val id = 9_007_199_254_740_993
+        val sameId = ConditionExpression.parse("id == $id")
+        assertTrue(sameId.evaluate { ConditionExpression.RuntimeValue.Number(id.toDouble(), id) })
+        assertFalse(sameId.evaluate { ConditionExpression.RuntimeValue.Number(id.toDouble(), id - 1) })
+    }
+
+    @Test
     fun `and operator short-circuits right side`() {
         val expression = ConditionExpression.parse("isReady && missing.path")
 

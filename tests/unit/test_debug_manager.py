@@ -122,7 +122,7 @@ class TestFindJar:
 
         manager = DebugManager()
         with (
-            patch("pathlib.Path.cwd", return_value=tmp_path),
+            patch("android_emu_agent.debugger.manager._DEV_JAR_RELATIVE", jar_dir),
             patch.object(manager._downloader, "resolve") as resolve,
         ):
             result = manager._find_jar()
@@ -137,7 +137,6 @@ class TestFindJar:
         manager = DebugManager()
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch("pathlib.Path.cwd", return_value=tmp_path / "empty"),
             patch(
                 "android_emu_agent.debugger.manager._DEV_JAR_RELATIVE", Path("missing/build/libs")
             ),
@@ -450,14 +449,15 @@ class TestAttach:
         assert exc_info.value.code == "ERR_ALREADY_ATTACHED"
 
     @pytest.mark.asyncio
-    async def test_attach_maps_not_debuggable_error(self) -> None:
+    async def test_refused_attach_mentions_another_debugger(self) -> None:
+        """The process is in the JDWP list by now, so the app is debuggable."""
         manager = DebugManager()
 
         mock_adb = MagicMock()
         mock_bridge = AsyncMock()
         mock_bridge.is_alive = True
         mock_bridge.request = AsyncMock(
-            return_value={"error": {"message": "JDWP handshake failed: connection closed"}}
+            return_value={"error": {"message": "Failed to attach: handshake failed"}}
         )
         mock_bridge.next_event = AsyncMock()
 
@@ -475,7 +475,8 @@ class TestAttach:
                 package="com.example.app",
                 adb_device=mock_adb,
             )
-        assert exc_info.value.code == "ERR_APP_NOT_DEBUGGABLE"
+        assert exc_info.value.code == "ERR_DEBUG_ATTACH_FAILED"
+        assert "one debugger per app" in exc_info.value.remediation
 
 
 class TestDetach:
@@ -582,7 +583,8 @@ class TestStatus:
                 "vm_name": "Dalvik",
                 "vm_version": "1.0",
                 "thread_count": 5,
-                "suspended": False,
+                "suspended": True,
+                "suspended_threads": ["main"],
             }
         )
         manager._bridges["s-test"] = mock_bridge
@@ -593,7 +595,8 @@ class TestStatus:
         assert result["process_name"] == "com.example.app"
         assert result["pid"] == 123
         assert result["thread_count"] == 5
-        assert result["suspended"] is False
+        assert result["suspended"] is True
+        assert result["suspended_threads"] == ["main"]
         mock_bridge.request.assert_awaited_once_with("status", timeout_seconds=5.0)
 
     @pytest.mark.asyncio
@@ -654,12 +657,17 @@ class TestStatus:
             local_forward_port=54321,
             device_serial="emulator-5554",
             state="disconnected",
-            disconnect_reason="app_crashed",
+            disconnect_reason="app_exited",
             disconnect_detail="VM disconnected",
         )
         result = await manager.status("s-test")
         assert result["status"] == "disconnected"
         assert "Relaunch" in result["remediation"]
+
+        # Other commands say so too, instead of asking for a first attach.
+        with pytest.raises(AgentError) as exc_info:
+            await manager.resume("s-test")
+        assert exc_info.value.code == "ERR_VM_DISCONNECTED"
 
 
 class TestPidResolution:
@@ -1555,6 +1563,27 @@ class TestBridgeErrorMapping:
             )
         assert exc_info.value.code == "ERR_INVALID_CONDITION"
         assert exc_info.value.context.get("condition") == "counter >"
+
+    @pytest.mark.parametrize(
+        ("message", "code", "shown"),
+        [
+            (
+                "ERR_VARIABLE_NOT_FOUND: no variable 'usr' in this frame, which has: this, user",
+                "ERR_VARIABLE_NOT_FOUND",
+                "No variable 'usr' in this frame, which has: this, user",
+            ),
+            ("VM is disconnected: app_exited", "ERR_VM_DISCONNECTED", "app_exited"),
+            ("Unknown breakpoint_id: 9", "ERR_DEBUG_REQUEST_FAILED", "Unknown breakpoint_id: 9"),
+        ],
+    )
+    def test_refused_request_says_why(self, message: str, code: str, shown: str) -> None:
+        """A typing mistake is not a missing bridge."""
+        with pytest.raises(AgentError) as exc_info:
+            DebugManager._ensure_bridge_result(
+                {"error": {"code": -32600, "message": message}}, method="inspect_variable"
+            )
+        assert exc_info.value.code == code
+        assert shown in exc_info.value.message
 
 
 class TestExceptionBreakpoints:

@@ -19,7 +19,8 @@ internal class ConditionExpression private constructor(
 
         data class Bool(val value: Boolean) : RuntimeValue
 
-        data class Number(val value: Double) : RuntimeValue
+        /** [exact] keeps integers that a double would round, such as 64-bit ids. */
+        data class Number(val value: Double, val exact: Long? = null) : RuntimeValue
 
         data class Text(val value: String) : RuntimeValue
 
@@ -85,13 +86,12 @@ internal class ConditionExpression private constructor(
             CompareOp.GE,
             CompareOp.LT,
             CompareOp.LE, -> {
-                val leftNum = asNumber(left)
-                val rightNum = asNumber(right)
+                val order = order(asNumber(left), asNumber(right)) ?: return false
                 when (operator) {
-                    CompareOp.GT -> leftNum > rightNum
-                    CompareOp.GE -> leftNum >= rightNum
-                    CompareOp.LT -> leftNum < rightNum
-                    CompareOp.LE -> leftNum <= rightNum
+                    CompareOp.GT -> order > 0
+                    CompareOp.GE -> order >= 0
+                    CompareOp.LT -> order < 0
+                    CompareOp.LE -> order <= 0
                     else -> false
                 }
             }
@@ -108,7 +108,7 @@ internal class ConditionExpression private constructor(
         }
 
         if (left is RuntimeValue.Number && right is RuntimeValue.Number) {
-            return left.value == right.value
+            return order(left, right) == 0
         }
 
         if (left is RuntimeValue.Text && right is RuntimeValue.Text) {
@@ -126,9 +126,22 @@ internal class ConditionExpression private constructor(
         )
     }
 
-    private fun asNumber(value: RuntimeValue): Double {
+    /** Returns null if one of them is NaN, which has no order. */
+    private fun order(left: RuntimeValue.Number, right: RuntimeValue.Number): Int? {
+        if (left.exact != null && right.exact != null) {
+            return left.exact.compareTo(right.exact)
+        }
+        return when {
+            left.value < right.value -> -1
+            left.value > right.value -> 1
+            left.value == right.value -> 0
+            else -> null
+        }
+    }
+
+    private fun asNumber(value: RuntimeValue): RuntimeValue.Number {
         if (value is RuntimeValue.Number) {
-            return value.value
+            return value
         }
         throw ConditionEvaluationException(
             "ERR_CONDITION_TYPE: numeric comparison requires numbers (got ${describe(value)})",
@@ -268,7 +281,7 @@ internal class ConditionExpression private constructor(
                     val value =
                         token.text.toDoubleOrNull()
                             ?: throw syntaxError("Invalid numeric literal '${token.text}'", token)
-                    Node.Literal(RuntimeValue.Number(value))
+                    Node.Literal(RuntimeValue.Number(value, token.text.toLongOrNull()))
                 }
                 TokenType.STRING -> {
                     index += 1
@@ -445,8 +458,9 @@ internal class ConditionExpression private constructor(
                             val raw = source.substring(start, i)
                             tokens += Token(TokenType.STRING, builder.toString(), raw, start)
                         }
-                        ch.isDigit() -> {
+                        ch.isDigit() || ch == '-' && source.getOrNull(i + 1)?.isDigit() == true -> {
                             val start = i
+                            i += 1
                             while (source.getOrNull(i)?.isDigit() == true) {
                                 i += 1
                             }

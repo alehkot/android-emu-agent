@@ -198,7 +198,11 @@ class Inspector(
     }
 
     private fun serializeString(value: StringReference, budget: TokenBudget): JsonElement {
-        val text = value.value().take(maxStringLength)
+        val full = value.value()
+        val text = full.take(maxStringLength)
+        if (text.length < full.length) {
+            budget.markTruncated()
+        }
         budget.tryConsume(text.length + 2)
         return JsonPrimitive(text)
     }

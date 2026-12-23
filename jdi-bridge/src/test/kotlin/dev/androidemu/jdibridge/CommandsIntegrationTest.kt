@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Timeout
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.Collections
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 @Timeout(40, unit = TimeUnit.SECONDS)
@@ -74,6 +75,35 @@ class CommandsIntegrationTest {
 
         val stepOut = rpcResult("step_out", """{"thread_name":"main","timeout_seconds":10.0}""")
         assertEquals("stopped", stepOut["status"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `status is answered while a step waits for the app`() {
+        rpcResult(
+            "attach",
+            """{"host":"localhost","port":$targetPort,"keep_suspended":true}""",
+        )
+        val set =
+            rpcResult(
+                "set_breakpoint",
+                """{"class_pattern":"$MAIN_CLASS","line":$MAIN_LOOP_LINE}""",
+            )
+        rpcResult("resume")
+        waitForEvent("breakpoint_hit", timeoutMs = 10_000)
+        rpcResult("remove_breakpoint", """{"breakpoint_id":${set["breakpoint_id"]}}""")
+
+        // The loop in main never ends, so a step out of it waits for its whole timeout.
+        val answers = LinkedBlockingQueue<String>()
+        serve(
+            sequenceOf(
+                """{"jsonrpc":"2.0","id":101,"method":"step_out","params":{"timeout_seconds":1.0}}""",
+                """{"jsonrpc":"2.0","id":102,"method":"status","params":{}}""",
+            ),
+            answers::add,
+        )
+        val order =
+            List(2) { json.parseToJsonElement(answers.poll(5, TimeUnit.SECONDS)!!).jsonObject["id"]!!.jsonPrimitive.int }
+        assertEquals(listOf(102, 101), order)
     }
 
     @Test

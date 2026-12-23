@@ -5,7 +5,9 @@ import com.sun.jdi.VirtualMachine
 import com.sun.jdi.ThreadReference
 import com.sun.jdi.Location
 import com.sun.jdi.ReferenceType
+import com.sun.jdi.event.BreakpointEvent
 import com.sun.jdi.event.StepEvent
+import com.sun.jdi.request.BreakpointRequest
 import com.sun.jdi.request.EventRequestManager
 import com.sun.jdi.request.StepRequest
 import java.lang.reflect.Proxy
@@ -28,6 +30,7 @@ class JdiEventLoopServiceTest {
         val state = JdiSessionState()
         val service: JdiEventLoopService
         val threadControlService: JdiThreadControlService
+        val breakpointService: JdiBreakpointService
 
         init {
             val inspector = Inspector()
@@ -36,7 +39,7 @@ class JdiEventLoopServiceTest {
             val emit: (String, JsonObject) -> Unit = { name, params ->
                 synchronized(events) { events.add(name to params) }
             }
-            val breakpointService =
+            breakpointService =
                 JdiBreakpointService(state, threadControlService, frameValueService, emit)
             service =
                 JdiEventLoopService(
@@ -112,6 +115,7 @@ class JdiEventLoopServiceTest {
         harness.service.handleDisconnect("VM disconnected")
 
         assertTrue(harness.state.disconnected)
+        assertEquals("app_exited", harness.state.disconnectReason)
     }
 
     @Test
@@ -209,6 +213,16 @@ class JdiEventLoopServiceTest {
             assertFalse(next.completion.isDone)
             assertTrue(harness.state.suspendedAtMs.isEmpty())
         }
+    }
+
+    @Test
+    fun `a hit that was queued when its breakpoint was removed does not stop the app`() {
+        val harness = Harness()
+        val request = proxy<BreakpointRequest> { _, _ -> 7 }
+        val event = proxy<BreakpointEvent> { called, _ -> if (called.name == "request") request else null }
+
+        assertTrue(harness.breakpointService.handleBreakpointEvent(event))
+        assertTrue(harness.events.isEmpty())
     }
 
     private fun machine(): VirtualMachine {

@@ -104,23 +104,25 @@ internal class JdiThreadControlService(
         )
     }
 
+    /**
+     * Resumes what this session stopped, once. A thread can stop again as soon as it runs, or be held
+     * for an event that is still being handled, and neither may be resumed here.
+     */
     fun resume(machine: VirtualMachine, threadName: String?): JsonElement {
         if (threadName == null) {
+            val stopped =
+                synchronized(state.lock) {
+                    frameValueService.invalidateObjectCacheLocked()
+                    state.suspendedAtMs.keys.toSet().also { state.suspendedAtMs.clear() }
+                }
             try {
-                var attempts = 0
-                while (machine.allThreads().any { it.isSuspended } && attempts < 32) {
-                    machine.resume()
-                    attempts += 1
-                }
-                if (attempts == 0) {
+                if (state.vmHeld) {
+                    state.vmHeld = false
                     machine.resume()
                 }
+                machine.allThreads().filter { it.uniqueID() in stopped }.forEach { it.resume() }
             } catch (e: Exception) {
                 throw RpcException(INTERNAL_ERROR, "Failed to resume VM: ${e.message ?: "unknown"}")
-            }
-            synchronized(state.lock) {
-                state.suspendedAtMs.clear()
-                frameValueService.invalidateObjectCacheLocked()
             }
             return buildJsonObject {
                 put("status", "resumed")
@@ -133,17 +135,13 @@ internal class JdiThreadControlService(
         }
 
         val thread = resolveThread(machine, threadName)
+        markThreadResumed(thread)
+        frameValueService.invalidateObjectCache()
         try {
-            var attempts = 0
-            while (thread.isSuspended && attempts < 32) {
-                thread.resume()
-                attempts += 1
-            }
+            repeat(thread.suspendCount()) { thread.resume() }
         } catch (e: Exception) {
             throw RpcException(INTERNAL_ERROR, "Failed to resume thread: ${e.message ?: "unknown"}")
         }
-        markThreadResumed(thread)
-        synchronized(state.lock) { frameValueService.invalidateObjectCacheLocked() }
 
         return buildJsonObject {
             put("status", "resumed")
@@ -200,6 +198,21 @@ internal class JdiThreadControlService(
                 false
             }
         }
+    }
+
+    /**
+     * Records that [thread] stopped at a breakpoint or an exception. Returns the step it was in,
+     * which cannot go on from here: pass it to [endStep].
+     */
+    fun markStopped(thread: ThreadReference): PendingStep? =
+        synchronized(state.lock) {
+            markThreadSuspended(thread)
+            state.activeStep?.takeIf { it.request.thread() == thread }?.also { state.activeStep = null }
+        }
+
+    fun endStep(step: PendingStep, stopped: JsonObject) {
+        clearStepRequest(step.request.virtualMachine(), step.request)
+        step.completion.complete(stopped)
     }
 
     fun markThreadSuspended(thread: ThreadReference) {
@@ -293,6 +306,7 @@ internal class JdiThreadControlService(
             synchronized(state.lock) {
                 if (state.activeStep?.request == request) {
                     state.activeStep = null
+                    markThreadResumed(thread)
                 }
             }
             buildJsonObject {
@@ -300,7 +314,9 @@ internal class JdiThreadControlService(
                 put("reason", "$action did not complete within ${timeoutSeconds.toInt()}s")
                 put(
                     "remediation",
-                    "The app may be blocked on I/O or in a loop. Use 'debug resume' to continue, then set a breakpoint further ahead.",
+                    "The thread is still running: it may be blocked on I/O, in a loop, or waiting for a thread " +
+                        "that stopped at a breakpoint. Check 'debug events', use 'debug resume' to continue, " +
+                        "then set a breakpoint further ahead.",
                 )
             }
         } catch (e: Exception) {

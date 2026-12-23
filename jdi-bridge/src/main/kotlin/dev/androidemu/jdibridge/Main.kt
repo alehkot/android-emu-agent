@@ -6,6 +6,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.Executors
 
 /**
  * JDI Bridge entry point.
@@ -32,20 +33,19 @@ fun main() {
         sendLine(json.encodeToString(notification))
     }
 
-    val reader = BufferedReader(InputStreamReader(System.`in`))
+    serve(BufferedReader(InputStreamReader(System.`in`)).lineSequence(), ::sendLine)
 
-    while (true) {
-        val line = reader.readLine() ?: break // EOF = parent died
+    log("jdi-bridge exiting (stdin closed)") // EOF = parent died
+}
 
+/** Answers requests in order. A step waits for the app, so it must not hold up the others. */
+internal fun serve(lines: Sequence<String>, send: (String) -> Unit) {
+    val steps = Executors.newSingleThreadExecutor { Thread(it, "jdi-step").apply { isDaemon = true } }
+    for (line in lines) {
         if (line.isBlank()) continue
-
-        val response = handleLine(line)
-        if (response != null) {
-            sendLine(response)
-        }
+        val answer = Runnable { handleLine(line)?.let(send) }
+        if ("\"step_" in line) steps.execute(answer) else answer.run()
     }
-
-    log("jdi-bridge exiting (stdin closed)")
 }
 
 internal fun handleLine(line: String): String? {

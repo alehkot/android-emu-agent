@@ -2,6 +2,7 @@ package dev.androidemu.jdibridge
 
 import com.sun.jdi.ArrayReference
 import com.sun.jdi.ArrayType
+import com.sun.jdi.StringReference
 import com.sun.jdi.Value
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
@@ -45,6 +46,16 @@ class InspectorTest {
         assertEquals(listOf(0 to 10), requestedRanges)
         assertEquals(1_000_000, value["length"]?.jsonPrimitive?.int)
         assertEquals(10, value["items"]?.jsonArray?.size)
+        assertTrue(result["truncated"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun `a shortened string is reported as truncated`() {
+        val text = proxy<StringReference> { _, _ -> "x".repeat(201) }
+
+        val result = Inspector().inspectValue(text)
+
+        assertEquals(200, result["value"]!!.jsonPrimitive.content.length)
         assertTrue(result["truncated"]!!.jsonPrimitive.boolean)
     }
 

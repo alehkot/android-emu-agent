@@ -186,6 +186,8 @@ class ProguardMapping private constructor(
         return classesByObfuscated[className]?.originalName ?: className
     }
 
+    fun obfuscateClass(originalName: String): String? = classesByOriginal[originalName]?.obfuscatedName
+
     fun deobfuscateTypeName(typeName: String): String {
         if (typeName.isBlank()) {
             return typeName

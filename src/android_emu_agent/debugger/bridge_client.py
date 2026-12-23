@@ -10,7 +10,7 @@ from typing import Any
 
 import structlog
 
-from android_emu_agent.errors import bridge_crashed_error
+from android_emu_agent.errors import bridge_crashed_error, bridge_timeout_error
 
 logger = structlog.get_logger()
 
@@ -153,9 +153,7 @@ class BridgeClient:
             try:
                 return await asyncio.wait_for(future, timeout=timeout_seconds)
             except TimeoutError:
-                raise bridge_crashed_error(
-                    f"request timed out after {timeout_seconds:g}s"
-                ) from None
+                raise bridge_timeout_error(method, timeout_seconds) from None
         finally:
             self._pending.pop(req_id, None)
 

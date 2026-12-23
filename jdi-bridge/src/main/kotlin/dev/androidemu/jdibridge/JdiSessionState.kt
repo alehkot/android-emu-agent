@@ -14,9 +14,9 @@ internal data class BreakpointState(
     val id: Int,
     val classPattern: String,
     val line: Int,
-    var status: String,
+    var status: String = "pending",
     var location: String? = null,
-    var request: BreakpointRequest? = null,
+    val requests: MutableList<BreakpointRequest> = mutableListOf(),
     var prepareRequest: ClassPrepareRequest? = null,
     val condition: String? = null,
     val compiledCondition: ConditionExpression? = null,
@@ -31,7 +31,7 @@ internal data class ExceptionBreakpointState(
     val classPattern: String,
     val caught: Boolean,
     val uncaught: Boolean,
-    var status: String,
+    var status: String = "pending",
     var request: ExceptionRequest? = null,
     var prepareRequest: ClassPrepareRequest? = null,
 )
@@ -56,7 +56,9 @@ internal class JdiSessionState {
      */
     val disconnectHandled = AtomicBoolean(false)
     @Volatile var mapping: ProguardMapping? = null
-    @Volatile var keepSuspended = false
+
+    /** Whether attach suspended the whole VM and nothing has resumed it yet. */
+    @Volatile var vmHeld = false
 
     val lock = Any()
     val breakpoints = linkedMapOf<Int, BreakpointState>()

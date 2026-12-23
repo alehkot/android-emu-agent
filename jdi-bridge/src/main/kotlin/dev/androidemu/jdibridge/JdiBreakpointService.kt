@@ -1,15 +1,12 @@
 package dev.androidemu.jdibridge
 
 import com.sun.jdi.BooleanValue
-import com.sun.jdi.ByteValue
-import com.sun.jdi.CharValue
 import com.sun.jdi.DoubleValue
 import com.sun.jdi.FloatValue
-import com.sun.jdi.IntegerValue
 import com.sun.jdi.Location
-import com.sun.jdi.LongValue
+import com.sun.jdi.ObjectReference
+import com.sun.jdi.PrimitiveValue
 import com.sun.jdi.ReferenceType
-import com.sun.jdi.ShortValue
 import com.sun.jdi.StringReference
 import com.sun.jdi.ThreadReference
 import com.sun.jdi.Value
@@ -20,11 +17,11 @@ import com.sun.jdi.event.ExceptionEvent
 import com.sun.jdi.request.BreakpointRequest
 import com.sun.jdi.request.ClassPrepareRequest
 import com.sun.jdi.request.EventRequest
-import com.sun.jdi.request.ExceptionRequest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -37,6 +34,10 @@ internal class JdiBreakpointService(
     companion object {
         private const val ERR_BREAKPOINT_INVALID_LINE = "ERR_BREAKPOINT_INVALID_LINE"
         private const val ERR_CONDITION_SYNTAX = "ERR_CONDITION_SYNTAX"
+        private val BOXED_TYPES =
+            setOf("Boolean", "Byte", "Character", "Short", "Integer", "Long", "Float", "Double")
+                .map { "java.lang.$it" }
+                .toSet()
     }
 
     fun setBreakpoint(
@@ -78,139 +79,34 @@ internal class JdiBreakpointService(
                 null
             }
 
-        val breakpointId =
-            synchronized(state.lock) {
-                val id = state.nextBreakpointId
-                state.nextBreakpointId += 1
-                id
-            }
-
-        val loadedTypes = findLoadedTypes(machine, classPattern)
-        val resolvedLocation = findLocationOnTypes(loadedTypes, line)
-        if (resolvedLocation != null) {
-            val request = createEnabledBreakpoint(machine, resolvedLocation, breakpointId)
-            val locationText = formatLocation(resolvedLocation)
-            synchronized(state.lock) {
-                state.breakpoints[breakpointId] =
-                    BreakpointState(
-                        id = breakpointId,
-                        classPattern = classPattern,
-                        line = line,
-                        status = "set",
-                        location = locationText,
-                        request = request,
-                        condition = normalizedCondition,
-                        compiledCondition = compiledCondition,
-                        logMessage = logMessage,
-                        captureStack = captureStack,
-                        stackMaxFrames = stackMaxFrames,
-                    )
-            }
-            return buildJsonObject {
-                put("status", "set")
-                put("breakpoint_id", breakpointId)
-                put("location", locationText)
-                if (normalizedCondition != null) {
-                    put("condition", normalizedCondition)
-                }
-                if (logMessage != null) {
-                    put("log_message", logMessage)
-                    put("capture_stack", captureStack)
-                    put("stack_max_frames", stackMaxFrames)
-                }
-            }
-        }
-        rejectInvalidLineForLoadedExactClass(classPattern, line, loadedTypes)
-
-        val prepareRequest =
-            machine
-                .eventRequestManager()
-                .createClassPrepareRequest()
-                .apply {
-                    addClassFilter(classPattern)
-                    setSuspendPolicy(EventRequest.SUSPEND_NONE)
-                    putProperty("breakpoint_id", breakpointId)
-                }
-
-        synchronized(state.lock) {
-            state.breakpoints[breakpointId] =
+        return synchronized(state.lock) {
+            val entry =
                 BreakpointState(
-                    id = breakpointId,
+                    id = state.nextBreakpointId++,
                     classPattern = classPattern,
                     line = line,
-                    status = "pending",
-                    prepareRequest = prepareRequest,
                     condition = normalizedCondition,
                     compiledCondition = compiledCondition,
                     logMessage = logMessage,
                     captureStack = captureStack,
                     stackMaxFrames = stackMaxFrames,
                 )
-            prepareRequest.enable()
-
-            val loadedAfterPrepare = findLoadedTypes(machine, classPattern)
-            val resolvedAfterPrepare = findLocationOnTypes(loadedAfterPrepare, line)
-            if (resolvedAfterPrepare != null) {
-                val request = createEnabledBreakpoint(machine, resolvedAfterPrepare, breakpointId)
-                val locationText = formatLocation(resolvedAfterPrepare)
-                try {
-                    machine.eventRequestManager().deleteEventRequest(prepareRequest)
-                } catch (_: Exception) {
-                    // Best effort cleanup.
-                }
-                state.breakpoints[breakpointId] =
-                    BreakpointState(
-                        id = breakpointId,
-                        classPattern = classPattern,
-                        line = line,
-                        status = "set",
-                        location = locationText,
-                        request = request,
-                        condition = normalizedCondition,
-                        compiledCondition = compiledCondition,
-                        logMessage = logMessage,
-                        captureStack = captureStack,
-                        stackMaxFrames = stackMaxFrames,
+            state.breakpoints[entry.id] = entry
+            // Watch for the class before looking for it, so that it cannot load in between.
+            entry.prepareRequest = watchClass(machine, classPattern)
+            val loaded = loadedTypes(machine, classPattern)
+            val bound = bind(machine, entry, loaded)
+            if (loaded.isNotEmpty() && '*' !in classPattern) {
+                stopWatching(machine, entry)
+                if (!bound) {
+                    state.breakpoints.remove(entry.id)
+                    throw RpcException(
+                        INVALID_PARAMS,
+                        "$ERR_BREAKPOINT_INVALID_LINE: no executable code at $classPattern:$line",
                     )
-                return buildJsonObject {
-                    put("status", "set")
-                    put("breakpoint_id", breakpointId)
-                    put("location", locationText)
-                    if (normalizedCondition != null) {
-                        put("condition", normalizedCondition)
-                    }
-                    if (logMessage != null) {
-                        put("log_message", logMessage)
-                        put("capture_stack", captureStack)
-                        put("stack_max_frames", stackMaxFrames)
-                    }
                 }
             }
-            if (shouldRejectInvalidLine(classPattern, loadedAfterPrepare)) {
-                try {
-                    machine.eventRequestManager().deleteEventRequest(prepareRequest)
-                } catch (_: Exception) {
-                    // Best effort cleanup.
-                }
-                state.breakpoints.remove(breakpointId)
-                rejectInvalidLineForLoadedExactClass(classPattern, line, loadedAfterPrepare)
-            }
-        }
-
-        return buildJsonObject {
-            put("status", "pending")
-            put("breakpoint_id", breakpointId)
-            put("reason", "class_not_loaded")
-            put("class_pattern", classPattern)
-            put("line", line)
-            if (normalizedCondition != null) {
-                put("condition", normalizedCondition)
-            }
-            if (logMessage != null) {
-                put("log_message", logMessage)
-                put("capture_stack", captureStack)
-                put("stack_max_frames", stackMaxFrames)
-            }
+            describe(entry)
         }
     }
 
@@ -219,25 +115,10 @@ internal class JdiBreakpointService(
             throw RpcException(INVALID_PARAMS, "breakpoint_id must be > 0")
         }
 
-        val stateEntry =
+        val entry =
             synchronized(state.lock) { state.breakpoints.remove(breakpointId) }
                 ?: throw RpcException(INVALID_REQUEST, "Unknown breakpoint_id: $breakpointId")
-
-        val manager = machine.eventRequestManager()
-        stateEntry.request?.let {
-            try {
-                manager.deleteEventRequest(it)
-            } catch (_: Exception) {
-                // Best effort cleanup for stale requests
-            }
-        }
-        stateEntry.prepareRequest?.let {
-            try {
-                manager.deleteEventRequest(it)
-            } catch (_: Exception) {
-                // Best effort cleanup for stale requests
-            }
-        }
+        delete(machine, entry.requests + entry.prepareRequest)
 
         return buildJsonObject {
             put("status", "removed")
@@ -245,55 +126,15 @@ internal class JdiBreakpointService(
         }
     }
 
-    fun listBreakpoints(): JsonElement {
-        val snapshot =
-            synchronized(state.lock) {
-                state.breakpoints.values.map {
-                    BreakpointState(
-                        id = it.id,
-                        classPattern = it.classPattern,
-                        line = it.line,
-                        status = it.status,
-                        location = it.location,
-                        condition = it.condition,
-                        logMessage = it.logMessage,
-                        captureStack = it.captureStack,
-                        stackMaxFrames = it.stackMaxFrames,
-                        hitCount = it.hitCount,
-                    )
-                }
+    fun listBreakpoints(): JsonElement =
+        synchronized(state.lock) {
+            buildJsonObject {
+                put("count", state.breakpoints.size)
+                put("breakpoints", JsonArray(state.breakpoints.values.map(::describe)))
             }
-
-        return buildJsonObject {
-            put("count", snapshot.size)
-            put(
-                "breakpoints",
-                JsonArray(
-                    snapshot.map { bp ->
-                        buildJsonObject {
-                            put("breakpoint_id", bp.id)
-                            put("class_pattern", bp.classPattern)
-                            put("line", bp.line)
-                            put("status", bp.status)
-                            if (bp.location != null) {
-                                put("location", bp.location)
-                            }
-                            if (bp.condition != null) {
-                                put("condition", bp.condition)
-                            }
-                            if (bp.logMessage != null) {
-                                put("log_message", bp.logMessage)
-                                put("capture_stack", bp.captureStack)
-                                put("stack_max_frames", bp.stackMaxFrames)
-                                put("hit_count", bp.hitCount)
-                            }
-                        }
-                    },
-                ),
-            )
         }
-    }
 
+    /** A pattern with `*` is compared with the name of the exception's own class at each throw. */
     fun setExceptionBreakpoint(
         machine: VirtualMachine,
         classPattern: String,
@@ -304,128 +145,22 @@ internal class JdiBreakpointService(
             throw RpcException(INVALID_PARAMS, "At least one of caught or uncaught must be true")
         }
 
-        val breakpointId =
-            synchronized(state.lock) {
-                val id = state.nextBreakpointId
-                state.nextBreakpointId += 1
-                id
-            }
-
-        val refType =
-            if (classPattern == "*" || classPattern.isEmpty()) {
-                null
-            } else {
-                machine.classesByName(classPattern).firstOrNull()
-            }
-
-        val isWildcard = classPattern == "*" || classPattern.isEmpty()
-
-        if (refType != null || isWildcard) {
-            val exReq =
-                machine
-                    .eventRequestManager()
-                    .createExceptionRequest(
-                        refType,
-                        caught,
-                        uncaught,
-                    ).apply {
-                        setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD)
-                        putProperty("breakpoint_id", breakpointId)
-                        enable()
-                    }
-
-            synchronized(state.lock) {
-                state.exceptionBreakpoints[breakpointId] =
-                    ExceptionBreakpointState(
-                        id = breakpointId,
-                        classPattern = if (isWildcard) "*" else classPattern,
-                        caught = caught,
-                        uncaught = uncaught,
-                        status = "set",
-                        request = exReq,
-                    )
-            }
-
-            return buildJsonObject {
-                put("status", "set")
-                put("breakpoint_id", breakpointId)
-                put("class_pattern", if (isWildcard) "*" else classPattern)
-                put("caught", caught)
-                put("uncaught", uncaught)
-            }
-        }
-
-        val prepareReq =
-            machine
-                .eventRequestManager()
-                .createClassPrepareRequest()
-                .apply {
-                    addClassFilter(classPattern)
-                    setSuspendPolicy(EventRequest.SUSPEND_NONE)
-                    putProperty("exception_breakpoint_id", breakpointId)
-                    enable()
-                }
-
-        val refTypeAfterPrepare = machine.classesByName(classPattern).firstOrNull()
-        if (refTypeAfterPrepare != null) {
-            val exReq =
-                machine
-                    .eventRequestManager()
-                    .createExceptionRequest(
-                        refTypeAfterPrepare,
-                        caught,
-                        uncaught,
-                    ).apply {
-                        setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD)
-                        putProperty("breakpoint_id", breakpointId)
-                        enable()
-                    }
-            try {
-                machine.eventRequestManager().deleteEventRequest(prepareReq)
-            } catch (_: Exception) {
-                // Best effort cleanup.
-            }
-
-            synchronized(state.lock) {
-                state.exceptionBreakpoints[breakpointId] =
-                    ExceptionBreakpointState(
-                        id = breakpointId,
-                        classPattern = classPattern,
-                        caught = caught,
-                        uncaught = uncaught,
-                        status = "set",
-                        request = exReq,
-                    )
-            }
-
-            return buildJsonObject {
-                put("status", "set")
-                put("breakpoint_id", breakpointId)
-                put("class_pattern", classPattern)
-                put("caught", caught)
-                put("uncaught", uncaught)
-            }
-        }
-
-        synchronized(state.lock) {
-            state.exceptionBreakpoints[breakpointId] =
+        return synchronized(state.lock) {
+            val entry =
                 ExceptionBreakpointState(
-                    id = breakpointId,
-                    classPattern = classPattern,
+                    id = state.nextBreakpointId++,
+                    classPattern = classPattern.ifEmpty { "*" },
                     caught = caught,
                     uncaught = uncaught,
-                    status = "pending",
-                    prepareRequest = prepareReq,
                 )
-        }
-
-        return buildJsonObject {
-            put("status", "pending")
-            put("breakpoint_id", breakpointId)
-            put("reason", "class_not_loaded")
-            put("class_pattern", classPattern)
-            put("caught", caught)
-            put("uncaught", uncaught)
+            state.exceptionBreakpoints[entry.id] = entry
+            if ('*' in entry.classPattern) {
+                bindException(machine, entry, null)
+            } else {
+                entry.prepareRequest = watchClass(machine, classPattern)
+                loadedTypes(machine, classPattern).firstOrNull()?.let { bindException(machine, entry, it) }
+            }
+            describe(entry)
         }
     }
 
@@ -434,25 +169,10 @@ internal class JdiBreakpointService(
             throw RpcException(INVALID_PARAMS, "breakpoint_id must be > 0")
         }
 
-        val stateEntry =
+        val entry =
             synchronized(state.lock) { state.exceptionBreakpoints.remove(breakpointId) }
                 ?: throw RpcException(INVALID_REQUEST, "Unknown exception breakpoint_id: $breakpointId")
-
-        val manager = machine.eventRequestManager()
-        stateEntry.request?.let {
-            try {
-                manager.deleteEventRequest(it)
-            } catch (_: Exception) {
-                // Best effort cleanup
-            }
-        }
-        stateEntry.prepareRequest?.let {
-            try {
-                manager.deleteEventRequest(it)
-            } catch (_: Exception) {
-                // Best effort cleanup
-            }
-        }
+        delete(machine, listOf(entry.request, entry.prepareRequest))
 
         return buildJsonObject {
             put("status", "removed")
@@ -460,130 +180,64 @@ internal class JdiBreakpointService(
         }
     }
 
-    fun listExceptionBreakpoints(): JsonElement {
-        val snapshot =
-            synchronized(state.lock) {
-                state.exceptionBreakpoints.values.map {
-                    ExceptionBreakpointState(
-                        id = it.id,
-                        classPattern = it.classPattern,
-                        caught = it.caught,
-                        uncaught = it.uncaught,
-                        status = it.status,
-                    )
-                }
+    fun listExceptionBreakpoints(): JsonElement =
+        synchronized(state.lock) {
+            buildJsonObject {
+                put("count", state.exceptionBreakpoints.size)
+                put(
+                    "exception_breakpoints",
+                    JsonArray(state.exceptionBreakpoints.values.map(::describe)),
+                )
             }
-
-        return buildJsonObject {
-            put("count", snapshot.size)
-            put(
-                "exception_breakpoints",
-                JsonArray(
-                    snapshot.map { bp ->
-                        buildJsonObject {
-                            put("breakpoint_id", bp.id)
-                            put("class_pattern", bp.classPattern)
-                            put("caught", bp.caught)
-                            put("uncaught", bp.uncaught)
-                            put("status", bp.status)
-                        }
-                    },
-                ),
-            )
         }
-    }
 
     fun handleClassPrepareEvent(machine: VirtualMachine, event: ClassPrepareEvent) {
-        handleClassPrepareForExceptionBreakpoints(machine, event)
-
-        val className = event.referenceType().name()
-        val pendingIds =
-            synchronized(state.lock) {
-                state.breakpoints.values
-                    .filter { it.status == "pending" && classPatternMatches(className, it.classPattern) }
-                    .map { it.id }
+        val type = event.referenceType()
+        val updates = mutableListOf<Pair<String, JsonObject>>()
+        synchronized(state.lock) {
+            for (entry in state.exceptionBreakpoints.values) {
+                if (entry.prepareRequest == null || !classMatcher(entry.classPattern)(type.name())) continue
+                bindException(machine, entry, type)
+                updates += "exception_breakpoint_resolved" to describe(entry)
             }
-
-        if (pendingIds.isEmpty()) {
-            return
+            for (entry in state.breakpoints.values) {
+                if (entry.prepareRequest == null || !classMatcher(entry.classPattern)(type.name())) continue
+                val bound = bind(machine, entry, listOf(type))
+                // A pattern can match classes that load later, an exact name cannot.
+                if ('*' !in entry.classPattern) {
+                    stopWatching(machine, entry)
+                    if (!bound) {
+                        entry.status = "invalid"
+                        updates += "breakpoint_invalid" to describe(entry)
+                    }
+                }
+                if (bound) {
+                    updates += "breakpoint_resolved" to describe(entry)
+                }
+            }
         }
-
-        for (id in pendingIds) {
-            val stateEntry = synchronized(state.lock) { state.breakpoints[id] } ?: continue
-            val location = findLocationOnType(event.referenceType(), stateEntry.line)
-            if (location == null) {
-                if (!stateEntry.classPattern.contains('*')) {
-                    synchronized(state.lock) {
-                        val current = state.breakpoints[id] ?: return@synchronized
-                        current.status = "invalid"
-                        current.prepareRequest?.let {
-                            try {
-                                machine.eventRequestManager().deleteEventRequest(it)
-                            } catch (_: Exception) {
-                                // Best effort cleanup.
-                            }
-                        }
-                        current.prepareRequest = null
-                    }
-                    emitEvent(
-                        "breakpoint_invalid",
-                        buildJsonObject {
-                            put("breakpoint_id", id)
-                            put("class_pattern", stateEntry.classPattern)
-                            put("line", stateEntry.line)
-                            put("reason", "no_executable_code")
-                        },
-                    )
-                }
-                continue
-            }
-            val request = createEnabledBreakpoint(machine, location, id)
-            val locationText = formatLocation(location)
-
-            synchronized(state.lock) {
-                val current = state.breakpoints[id] ?: return@synchronized
-                current.status = "set"
-                current.location = locationText
-                current.request = request
-                current.prepareRequest?.let {
-                    try {
-                        machine.eventRequestManager().deleteEventRequest(it)
-                    } catch (_: Exception) {
-                        // Best effort cleanup.
-                    }
-                }
-                current.prepareRequest = null
-            }
-
-            emitEvent(
-                "breakpoint_resolved",
-                buildJsonObject {
-                    put("breakpoint_id", id)
-                    put("location", locationText)
-                },
-            )
+        for ((name, payload) in updates) {
+            emitEvent(name, payload)
         }
     }
 
     fun handleExceptionEvent(event: ExceptionEvent): Boolean {
-        val request = event.request() as? ExceptionRequest
-        val requestId = request?.getProperty("breakpoint_id") as? Int
+        val requestId = event.request()?.getProperty("breakpoint_id") as? Int ?: return true
+        val entry = synchronized(state.lock) { state.exceptionBreakpoints[requestId] } ?: return true
         val thread = event.thread()
         val exceptionRef = event.exception()
 
-        if (requestId == null) return true
-
-        val exists = synchronized(state.lock) { state.exceptionBreakpoints.containsKey(requestId) }
-        if (!exists) return true
-
-        threadControlService.markThreadSuspended(thread)
-
-        val exceptionClass =
+        val rawClassName =
             try {
                 exceptionRef.referenceType().name()
             } catch (_: Exception) {
                 "<unknown>"
             }
+        if ('*' in entry.classPattern && !classMatcher(entry.classPattern)(rawClassName)) return true
+
+        val caught = isCaughtByApp(event)
+        val wanted = if (caught) entry.caught else entry.uncaught
+        if (!wanted) return true
 
         val exceptionMessage =
             try {
@@ -603,11 +257,12 @@ internal class JdiBreakpointService(
 
         val stopped = frameValueService.buildStoppedPayload(thread, event.location())
 
-        emitEvent(
+        reportStop(
+            thread,
             "exception_hit",
             buildJsonObject {
                 put("breakpoint_id", requestId)
-                put("exception_class", exceptionClass)
+                put("exception_class", state.mapping?.deobfuscateClass(rawClassName) ?: rawClassName)
                 if (exceptionMessage != null) {
                     put("exception_message", exceptionMessage)
                 }
@@ -617,6 +272,7 @@ internal class JdiBreakpointService(
                 } else {
                     put("catch_location", JsonNull)
                 }
+                put("caught", caught)
                 for ((key, value) in stopped) {
                     put(key, value)
                 }
@@ -627,87 +283,45 @@ internal class JdiBreakpointService(
     }
 
     fun handleBreakpointEvent(event: BreakpointEvent): Boolean {
-        val request = event.request() as? BreakpointRequest
-        val requestId = request?.getProperty("breakpoint_id") as? Int
+        // A hit can still be queued when its breakpoint is removed.
+        val entry =
+            synchronized(state.lock) { state.breakpoints[event.request()?.getProperty("breakpoint_id")] }
+                ?: return true
         val locationText = formatLocation(event.location())
         val thread = event.thread()
 
-        val breakpointState =
-            if (requestId != null) {
-                synchronized(state.lock) { state.breakpoints[requestId] }
-            } else {
-                null
-            }
-        val condition = breakpointState?.condition
-        val compiledCondition = breakpointState?.compiledCondition
-        val logMessage = breakpointState?.logMessage
-        val captureStack = breakpointState?.captureStack ?: false
-        val stackMaxFrames = breakpointState?.stackMaxFrames ?: JdiSession.DEFAULT_LOGPOINT_STACK_FRAMES
-
-        if (condition != null && condition.isNotBlank()) {
-            val conditionExpression =
-                compiledCondition ?: runCatching { ConditionExpression.parse(condition) }.getOrNull()
-            if (conditionExpression == null) {
-                emitEvent(
-                    "breakpoint_condition_error",
-                    buildJsonObject {
-                        if (requestId != null) {
-                            put("breakpoint_id", requestId)
-                        }
-                        put("condition", condition)
-                        put("error", "condition expression is unavailable")
-                        put("location", locationText)
-                    },
-                )
-                return true
-            }
-            val conditionResult = evaluateCondition(thread, conditionExpression)
-            when (conditionResult) {
-                ConditionResult.FALSE -> {
-                    return true
+        if (entry.compiledCondition != null) {
+            when (val result = evaluateCondition(thread, entry.compiledCondition)) {
+                ConditionResult.TRUE -> {
+                    // proceed
                 }
+                ConditionResult.FALSE -> return true
                 is ConditionResult.ERROR -> {
                     emitEvent(
                         "breakpoint_condition_error",
                         buildJsonObject {
-                            if (requestId != null) {
-                                put("breakpoint_id", requestId)
-                            }
-                            put("condition", condition)
-                            put("error", conditionResult.message)
+                            put("breakpoint_id", entry.id)
+                            put("condition", entry.condition)
+                            put("error", result.message)
                             put("location", locationText)
                         },
                     )
                     return true
                 }
-                ConditionResult.TRUE -> {
-                    // proceed
-                }
             }
         }
 
-        if (logMessage != null && logMessage.isNotBlank()) {
+        if (!entry.logMessage.isNullOrBlank()) {
             val hitCount =
-                if (requestId != null) {
-                    synchronized(state.lock) {
-                        val bp = state.breakpoints[requestId]
-                        if (bp != null) {
-                            bp.hitCount += 1
-                            bp.location = locationText
-                            bp.hitCount
-                        } else {
-                            1L
-                        }
-                    }
-                } else {
-                    1L
+                synchronized(state.lock) {
+                    entry.location = locationText
+                    ++entry.hitCount
                 }
-
-            val resolvedMessage = frameValueService.evaluateLogMessage(thread, logMessage, hitCount)
+            val message = frameValueService.evaluateLogMessage(thread, entry.logMessage, hitCount)
             val timestampMs = System.currentTimeMillis()
-            val stackPayload =
-                if (captureStack) {
-                    frameValueService.buildLogpointStack(thread, stackMaxFrames)
+            val stack =
+                if (entry.captureStack) {
+                    frameValueService.buildLogpointStack(thread, entry.stackMaxFrames)
                 } else {
                     null
                 }
@@ -715,17 +329,15 @@ internal class JdiBreakpointService(
             emitEvent(
                 "logpoint_hit",
                 buildJsonObject {
-                    if (requestId != null) {
-                        put("breakpoint_id", requestId)
-                    }
-                    put("message", resolvedMessage.value)
-                    put("truncated", resolvedMessage.truncated)
+                    put("breakpoint_id", entry.id)
+                    put("message", message.value)
+                    put("truncated", message.truncated)
                     put("hit_count", hitCount)
                     put("location", locationText)
                     put("thread", thread.name())
                     put("timestamp_ms", timestampMs)
-                    if (stackPayload != null) {
-                        put("stack", stackPayload)
+                    if (stack != null) {
+                        put("stack", stack)
                     }
                 },
             )
@@ -734,20 +346,15 @@ internal class JdiBreakpointService(
         }
 
         val stopped = frameValueService.buildStoppedPayload(thread, event.location())
-        threadControlService.markThreadSuspended(thread)
+        synchronized(state.lock) { entry.location = locationText }
 
-        if (requestId != null) {
-            synchronized(state.lock) { state.breakpoints[requestId]?.location = locationText }
-        }
-
-        emitEvent(
+        reportStop(
+            thread,
             "breakpoint_hit",
             buildJsonObject {
-                if (requestId != null) {
-                    put("breakpoint_id", requestId)
-                }
-                if (condition != null) {
-                    put("condition", condition)
+                put("breakpoint_id", entry.id)
+                if (entry.condition != null) {
+                    put("condition", entry.condition)
                 }
                 for ((key, value) in stopped) {
                     put(key, value)
@@ -760,104 +367,35 @@ internal class JdiBreakpointService(
 
     fun clearBreakpointRequests(machine: VirtualMachine) {
         synchronized(state.lock) {
-            val manager = machine.eventRequestManager()
-            state.breakpoints.values.forEach { bp ->
-                bp.request?.let {
-                    try {
-                        manager.deleteEventRequest(it)
-                    } catch (_: Exception) {
-                        // Best effort cleanup.
-                    }
-                }
-                bp.prepareRequest?.let {
-                    try {
-                        manager.deleteEventRequest(it)
-                    } catch (_: Exception) {
-                        // Best effort cleanup.
-                    }
-                }
-            }
+            delete(machine, state.breakpoints.values.flatMap { it.requests + it.prepareRequest })
+            delete(machine, state.exceptionBreakpoints.values.flatMap { listOf(it.request, it.prepareRequest) })
             state.breakpoints.clear()
-            state.activeStep = null
-            state.suspendedAtMs.clear()
-            frameValueService.invalidateObjectCacheLocked()
-        }
-    }
-
-    fun clearExceptionBreakpointRequests(machine: VirtualMachine) {
-        synchronized(state.lock) {
-            val manager = machine.eventRequestManager()
-            state.exceptionBreakpoints.values.forEach { bp ->
-                bp.request?.let {
-                    try {
-                        manager.deleteEventRequest(it)
-                    } catch (_: Exception) {
-                        // Best effort cleanup.
-                    }
-                }
-                bp.prepareRequest?.let {
-                    try {
-                        manager.deleteEventRequest(it)
-                    } catch (_: Exception) {
-                        // Best effort cleanup.
-                    }
-                }
-            }
             state.exceptionBreakpoints.clear()
         }
     }
 
-    private fun handleClassPrepareForExceptionBreakpoints(
-        machine: VirtualMachine,
-        event: ClassPrepareEvent,
-    ) {
-        val className = event.referenceType().name()
-        val pendingIds =
-            synchronized(state.lock) {
-                state.exceptionBreakpoints.values
-                    .filter { it.status == "pending" && classPatternMatches(className, it.classPattern) }
-                    .map { it.id }
-            }
+    /**
+     * Android's own code catches nearly everything that an app's callback throws, but only to clean up
+     * and throw it again. So an exception that passes through the app's code crashes the app, even if
+     * system code catches it. One that stays within system code does not.
+     */
+    private fun isCaughtByApp(event: ExceptionEvent): Boolean {
+        val catcher = event.catchLocation() ?: return false
+        if (isAppCode(catcher)) return true
+        return event.thread().frames().map { it.location() }
+            .takeWhile { it.method() != catcher.method() }
+            .none(::isAppCode)
+    }
 
-        if (pendingIds.isEmpty()) return
+    /** Tells the app and its libraries from the system's classes, which have no class loader. */
+    private fun isAppCode(location: Location) = location.declaringType().classLoader() != null
 
-        for (id in pendingIds) {
-            val stateEntry = synchronized(state.lock) { state.exceptionBreakpoints[id] } ?: continue
-            val refType = event.referenceType()
-            val exReq =
-                machine
-                    .eventRequestManager()
-                    .createExceptionRequest(
-                        refType,
-                        stateEntry.caught,
-                        stateEntry.uncaught,
-                    ).apply {
-                        setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD)
-                        putProperty("breakpoint_id", id)
-                        enable()
-                    }
-
-            synchronized(state.lock) {
-                val current = state.exceptionBreakpoints[id] ?: return@synchronized
-                current.status = "set"
-                current.request = exReq
-                current.prepareRequest?.let {
-                    try {
-                        machine.eventRequestManager().deleteEventRequest(it)
-                    } catch (_: Exception) {
-                        // Best effort cleanup
-                    }
-                }
-                current.prepareRequest = null
-            }
-
-            emitEvent(
-                "exception_breakpoint_resolved",
-                buildJsonObject {
-                    put("breakpoint_id", id)
-                    put("class_pattern", className)
-                },
-            )
+    /** Reports a stop. A step of the same thread cannot go on from here, so it ends with this stop. */
+    private fun reportStop(thread: ThreadReference, type: String, payload: JsonObject) {
+        val step = threadControlService.markStopped(thread)
+        emitEvent(type, payload)
+        if (step != null) {
+            threadControlService.endStep(step, JsonObject(payload + ("stopped_by" to JsonPrimitive(type))))
         }
     }
 
@@ -889,78 +427,155 @@ internal class JdiBreakpointService(
         }
         return when (value) {
             is BooleanValue -> ConditionExpression.RuntimeValue.Bool(value.value())
-            is ByteValue -> ConditionExpression.RuntimeValue.Number(value.value().toDouble())
-            is ShortValue -> ConditionExpression.RuntimeValue.Number(value.value().toDouble())
-            is IntegerValue -> ConditionExpression.RuntimeValue.Number(value.value().toDouble())
-            is LongValue -> ConditionExpression.RuntimeValue.Number(value.value().toDouble())
-            is FloatValue -> ConditionExpression.RuntimeValue.Number(value.value().toDouble())
-            is DoubleValue -> ConditionExpression.RuntimeValue.Number(value.value())
-            is CharValue -> ConditionExpression.RuntimeValue.Number(value.value().code.toDouble())
+            is FloatValue, is DoubleValue ->
+                ConditionExpression.RuntimeValue.Number((value as PrimitiveValue).doubleValue())
+            is PrimitiveValue ->
+                ConditionExpression.RuntimeValue.Number(value.doubleValue(), value.longValue())
             is StringReference -> ConditionExpression.RuntimeValue.Text(value.value())
-            else -> {
-                val typeName = runCatching { value.type().name() }.getOrNull()
-                ConditionExpression.RuntimeValue.Object(typeName)
+            is ObjectReference -> {
+                val type = value.referenceType()
+                if (type.name() in BOXED_TYPES) {
+                    toConditionRuntimeValue(value.getValue(type.fieldByName("value")))
+                } else {
+                    ConditionExpression.RuntimeValue.Object(type.name())
+                }
+            }
+            else -> ConditionExpression.RuntimeValue.Object()
+        }
+    }
+
+    private fun describe(bp: BreakpointState): JsonObject =
+        buildJsonObject {
+            put("status", bp.status)
+            put("breakpoint_id", bp.id)
+            put("class_pattern", bp.classPattern)
+            put("line", bp.line)
+            when (bp.status) {
+                "pending" -> put("reason", "class_not_loaded")
+                "invalid" -> put("reason", "no_executable_code")
+                else -> put("location", bp.location)
+            }
+            if (bp.condition != null) {
+                put("condition", bp.condition)
+            }
+            if (bp.logMessage != null) {
+                put("log_message", bp.logMessage)
+                put("capture_stack", bp.captureStack)
+                put("stack_max_frames", bp.stackMaxFrames)
+                put("hit_count", bp.hitCount)
+            }
+        }
+
+    private fun describe(bp: ExceptionBreakpointState): JsonObject =
+        buildJsonObject {
+            put("status", bp.status)
+            put("breakpoint_id", bp.id)
+            put("class_pattern", bp.classPattern)
+            put("caught", bp.caught)
+            put("uncaught", bp.uncaught)
+            if (bp.status == "pending") {
+                put("reason", "class_not_loaded")
+            }
+        }
+
+    private fun watchClass(machine: VirtualMachine, classPattern: String): ClassPrepareRequest =
+        machine.eventRequestManager().createClassPrepareRequest().apply {
+            addClassFilter(classFilter(classPattern))
+            // Hold the thread until the breakpoint is set, or the code runs without it.
+            setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD)
+            enable()
+        }
+
+    private fun stopWatching(machine: VirtualMachine, entry: BreakpointState) {
+        delete(machine, listOf(entry.prepareRequest))
+        entry.prepareRequest = null
+    }
+
+    private fun loadedTypes(machine: VirtualMachine, classPattern: String): List<ReferenceType> {
+        val matches = classMatcher(classPattern)
+        return machine.allClasses().filter { matches(it.name()) && it.isPrepared }
+    }
+
+    /** Stops at the line of [entry] in every one of [types]; returns false if none has code there. */
+    private fun bind(
+        machine: VirtualMachine,
+        entry: BreakpointState,
+        types: List<ReferenceType>,
+    ): Boolean {
+        val added = types.flatMap { locationsOnLine(it, entry.line) } - entry.requests.map { it.location() }.toSet()
+        for (location in added) {
+            entry.requests +=
+                machine.eventRequestManager().createBreakpointRequest(location).apply {
+                    setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD)
+                    putProperty("breakpoint_id", entry.id)
+                    enable()
+                }
+        }
+        if (added.isEmpty()) return false
+        entry.status = "set"
+        entry.location = formatLocation(added.first())
+        return true
+    }
+
+    /**
+     * One location for each method with code on [line]: a one-line listener is a method of its own.
+     *
+     * ponytail: only the first location in a method, so that a call spread over several lines stops
+     * once. The copy of a `finally` block that runs after an exception is missed; bind every
+     * location if that matters.
+     */
+    private fun locationsOnLine(type: ReferenceType, line: Int): List<Location> =
+        try {
+            type.locationsOfLine(line).distinctBy { it.method() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+    /** Stops at exceptions of [type], or at every exception if it is null. */
+    private fun bindException(
+        machine: VirtualMachine,
+        entry: ExceptionBreakpointState,
+        type: ReferenceType?,
+    ) {
+        entry.request =
+            // The VM counts nearly every crash of an Android app as caught; see isCaughtByApp.
+            machine.eventRequestManager().createExceptionRequest(type, true, entry.uncaught).apply {
+                setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD)
+                putProperty("breakpoint_id", entry.id)
+                enable()
+            }
+        entry.status = "set"
+        delete(machine, listOf(entry.prepareRequest))
+        entry.prepareRequest = null
+    }
+
+    private fun delete(machine: VirtualMachine, requests: List<EventRequest?>) {
+        for (request in requests.filterNotNull()) {
+            try {
+                machine.eventRequestManager().deleteEventRequest(request)
+            } catch (_: Exception) {
+                // The VM may be gone already.
             }
         }
     }
 
-    private fun findLoadedTypes(
-        machine: VirtualMachine,
-        classPattern: String,
-    ): List<ReferenceType> {
-        return machine
-            .allClasses()
-            .filter { classPatternMatches(it.name(), classPattern) }
+    /** `*` stands for any text. With a mapping loaded, original class names match too. */
+    private fun classMatcher(classPattern: String): (String) -> Boolean {
+        val regex = classPattern.split("*").joinToString(".*") { Regex.escape(it) }.toRegex()
+        val mapping = state.mapping
+        return { regex.matches(it) || mapping != null && regex.matches(mapping.deobfuscateClass(it)) }
     }
 
-    private fun findLocationOnTypes(types: List<ReferenceType>, line: Int): Location? =
-        types.asSequence().mapNotNull { findLocationOnType(it, line) }.firstOrNull()
-
-    private fun findLocationOnType(referenceType: ReferenceType, line: Int): Location? {
-        return try {
-            referenceType.locationsOfLine(line).firstOrNull()
-        } catch (_: Exception) {
-            null
+    /** The VM accepts `*` only at one end of a name, so ask for more and let [classMatcher] decide. */
+    private fun classFilter(classPattern: String): String {
+        val mapping = state.mapping
+        val prefix = classPattern.substringBefore('*')
+        return when {
+            '*' !in classPattern -> mapping?.obfuscateClass(classPattern) ?: classPattern
+            mapping != null -> "*"
+            prefix.isNotEmpty() -> "$prefix*"
+            else -> "*" + classPattern.substringAfterLast('*')
         }
-    }
-
-    private fun rejectInvalidLineForLoadedExactClass(
-        classPattern: String,
-        line: Int,
-        loadedTypes: List<ReferenceType>,
-    ) {
-        if (shouldRejectInvalidLine(classPattern, loadedTypes)) {
-            throw RpcException(
-                INVALID_PARAMS,
-                "$ERR_BREAKPOINT_INVALID_LINE: no executable code at $classPattern:$line",
-            )
-        }
-    }
-
-    private fun shouldRejectInvalidLine(
-        classPattern: String,
-        loadedTypes: List<ReferenceType>,
-    ): Boolean = !classPattern.contains('*') && loadedTypes.isNotEmpty()
-
-    private fun createEnabledBreakpoint(
-        machine: VirtualMachine,
-        location: Location,
-        breakpointId: Int,
-    ): BreakpointRequest {
-        return machine.eventRequestManager().createBreakpointRequest(location).apply {
-            setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD)
-            putProperty("breakpoint_id", breakpointId)
-            enable()
-        }
-    }
-
-    private fun classPatternMatches(className: String, classPattern: String): Boolean {
-        if (!classPattern.contains('*')) {
-            return className == classPattern
-        }
-
-        val regex = classPattern.replace(".", "\\.").replace("*", ".*").toRegex()
-        return regex.matches(className)
     }
 
     private fun formatLocation(location: Location): String {

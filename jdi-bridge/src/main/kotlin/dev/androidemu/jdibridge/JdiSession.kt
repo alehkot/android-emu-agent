@@ -3,8 +3,10 @@ package dev.androidemu.jdibridge
 import com.sun.jdi.Bootstrap
 import com.sun.jdi.VirtualMachine
 import com.sun.jdi.connect.AttachingConnector
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -62,19 +64,13 @@ class JdiSession(
             try {
                 connector.attach(args)
             } catch (e: Exception) {
-                val detail = e.message ?: "unknown"
-                val lowered = detail.lowercase()
-                if (lowered.contains("handshake") || lowered.contains("not debuggable")) {
-                    throw RpcException(INTERNAL_ERROR, "APP_NOT_DEBUGGABLE: $detail")
-                }
-                throw RpcException(INTERNAL_ERROR, "Failed to attach: $detail")
+                throw RpcException(INTERNAL_ERROR, "Failed to attach: ${e.message ?: "unknown"}")
             }
 
         state.vm = machine
         state.disconnected = false
         state.disconnectHandled.set(false)
         state.disconnectReason = null
-        state.keepSuspended = keepSuspended
         synchronized(state.lock) {
             state.breakpoints.clear()
             state.nextBreakpointId = 1
@@ -83,6 +79,11 @@ class JdiSession(
             frameValueService.invalidateObjectCacheLocked()
         }
 
+        state.vmHeld = keepSuspended
+        if (keepSuspended) {
+            // An Android VM keeps running when a debugger attaches.
+            machine.suspend()
+        }
         eventLoopService.startEventLoop(machine)
 
         if (!keepSuspended) {
@@ -95,7 +96,7 @@ class JdiSession(
             put("vm_name", machine.name())
             put("vm_version", machine.version())
             put("thread_count", machine.allThreads().size)
-            put("suspended", machine.allThreads().all { it.isSuspended })
+            put("suspended", suspendedThreads(machine).isNotEmpty())
             put("keep_suspended", keepSuspended)
         }
     }
@@ -105,17 +106,16 @@ class JdiSession(
 
         eventLoopService.stopEventLoop()
         breakpointService.clearBreakpointRequests(machine)
-        breakpointService.clearExceptionBreakpointRequests(machine)
         try {
             machine.dispose()
         } catch (_: Exception) {
             // VM may already be gone
         }
         state.vm = null
+        state.vmHeld = false
         state.disconnected = false
         state.disconnectHandled.set(false)
         state.disconnectReason = null
-        state.keepSuspended = false
         synchronized(state.lock) {
             state.activeStep = null
             state.suspendedAtMs.clear()
@@ -156,12 +156,14 @@ class JdiSession(
         }
 
         return try {
+            val suspended = suspendedThreads(machine)
             buildJsonObject {
                 put("status", "attached")
                 put("vm_name", machine.name())
                 put("vm_version", machine.version())
                 put("thread_count", machine.allThreads().size)
-                put("suspended", machine.allThreads().all { it.isSuspended })
+                put("suspended", suspended.isNotEmpty())
+                put("suspended_threads", JsonArray(suspended.map { JsonPrimitive(it) }))
             }
         } catch (e: Exception) {
             buildJsonObject {
@@ -294,6 +296,10 @@ class JdiSession(
         val thread = threadControlService.resolveThread(machine, threadName)
         return frameValueService.evaluate(thread, frameIndex, expression)
     }
+
+    private fun suspendedThreads(machine: VirtualMachine): List<String> =
+        // A thread can end while the list is read.
+        machine.allThreads().mapNotNull { runCatching { if (it.isSuspended) it.name() else null }.getOrNull() }
 
     private fun requireAttachedMachine(): VirtualMachine {
         if (state.disconnected) {

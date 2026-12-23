@@ -62,11 +62,6 @@ internal class JdiEventLoopService(
                                                 shouldResumeSet = false
                                             }
                                         }
-                                        is com.sun.jdi.event.VMStartEvent -> {
-                                            if (state.keepSuspended) {
-                                                shouldResumeSet = false
-                                            }
-                                        }
                                         is VMDisconnectEvent -> {
                                             handleDisconnect("VM disconnected")
                                             shouldStop = true
@@ -173,7 +168,8 @@ internal class JdiEventLoopService(
             lowered.contains("killed") ||
                 lowered.contains("terminated") ||
                 lowered.contains("force stop") -> "app_killed"
-            else -> "app_crashed"
+            // The VM cannot tell a crash from a force-stop or a reinstall.
+            else -> "app_exited"
         }
     }
 }

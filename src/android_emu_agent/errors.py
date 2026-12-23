@@ -455,6 +455,58 @@ def bridge_download_failed_error(url: str, reason: str) -> AgentError:
     )
 
 
+def bridge_timeout_error(method: str, timeout_seconds: float) -> AgentError:
+    """Create error for a debugger request that got no answer in time."""
+    return AgentError(
+        code="ERR_BRIDGE_TIMEOUT",
+        message=f"The debugger did not answer '{method}' within {timeout_seconds:g}s",
+        context={"method": method, "timeout_seconds": timeout_seconds},
+        remediation=(
+            "Check 'debug status', then retry. A class pattern that matches many classes is slow: "
+            "use a more exact one."
+        ),
+    )
+
+
+def debug_request_failed_error(method: str, reason: str) -> AgentError:
+    """Create error for a request that the debugger received and refused."""
+    return AgentError(
+        code="ERR_DEBUG_REQUEST_FAILED",
+        message=f"Debugger request '{method}' failed: {reason}",
+        context={"reason": reason},
+        remediation=(
+            "Check the ids and names: 'debug break list', 'debug threads' and 'debug stack' show "
+            "the current ones."
+        ),
+    )
+
+
+def debug_attach_failed_error(package: str, reason: str) -> AgentError:
+    """Create error for a debuggable app that did not accept the debugger."""
+    return AgentError(
+        code="ERR_DEBUG_ATTACH_FAILED",
+        message=f"Could not attach to {package}: {reason}",
+        context={"package": package, "reason": reason},
+        remediation=(
+            "Android allows one debugger per app. Close the other one (Android Studio, or 'debug "
+            "attach' in another session) or relaunch the app, then retry."
+        ),
+    )
+
+
+def variable_not_found_error(reason: str) -> AgentError:
+    """Create error for a name that the frame or object does not have."""
+    return AgentError(
+        code="ERR_VARIABLE_NOT_FOUND",
+        message=reason[:1].upper() + reason[1:],
+        context={"reason": reason},
+        remediation=(
+            "Use a name from the frame, 'this.<field>' for a field of the current object, or "
+            "'--frame 1' to look in the caller."
+        ),
+    )
+
+
 def bridge_crashed_error(reason: str = "") -> AgentError:
     """Create error for bridge subprocess crash."""
     return AgentError(
@@ -536,7 +588,8 @@ def breakpoint_invalid_line_error(class_pattern: str, line: int) -> AgentError:
         message=f"No executable code at {class_pattern}:{line}",
         context={"class_pattern": class_pattern, "line": line},
         remediation=(
-            "Use a valid executable source line (for example from 'debug stack') and retry."
+            "Use a line that has code (for example from 'debug stack'). Code in a lambda, an inner "
+            "class or a coroutine can be in a class of its own: use the pattern '<class>*'."
         ),
     )
 
@@ -580,7 +633,10 @@ def vm_disconnected_error(reason: str) -> AgentError:
         code="ERR_VM_DISCONNECTED",
         message=f"VM disconnected: {reason}",
         context={"reason": reason},
-        remediation="The target process may have exited. Re-launch and re-attach.",
+        remediation=(
+            "The app process ended or the device went away. 'reliability exit-info <package>' "
+            "shows why the process ended. Relaunch the app and attach again."
+        ),
     )
 
 

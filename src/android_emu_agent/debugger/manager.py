@@ -28,7 +28,9 @@ from android_emu_agent.errors import (
     breakpoint_invalid_line_error,
     bridge_not_running_error,
     class_not_found_error,
+    debug_attach_failed_error,
     debug_not_attached_error,
+    debug_request_failed_error,
     invalid_condition_error,
     jdk_not_found_error,
     jdk_unsupported_error,
@@ -36,6 +38,8 @@ from android_emu_agent.errors import (
     object_collected_error,
     process_not_found_error,
     step_timeout_error,
+    variable_not_found_error,
+    vm_disconnected_error,
 )
 
 logger = structlog.get_logger()
@@ -158,13 +162,11 @@ class DebugManager:
                 f"JAR not found at ANDROID_EMU_AGENT_BRIDGE_JAR={env_jar}"
             )
 
-        for base in (Path.cwd(), Path(__file__).parent.parent.parent.parent):
-            jar_dir = base / _DEV_JAR_RELATIVE
-            candidate = jar_dir / _LOCAL_JAR_NAME
-            if candidate.is_file():
-                self._jar_path = candidate
-                logger.info("bridge_jar_found", path=str(self._jar_path))
-                return self._jar_path
+        candidate = Path(__file__).parents[3] / _DEV_JAR_RELATIVE / _LOCAL_JAR_NAME
+        if candidate.is_file():
+            self._jar_path = candidate
+            logger.info("bridge_jar_found", path=str(self._jar_path))
+            return self._jar_path
 
         try:
             self._jar_path = self._downloader.resolve()
@@ -229,6 +231,9 @@ class DebugManager:
 
     async def get_bridge(self, session_id: str) -> BridgeClient:
         """Get the bridge for a session, raising if not attached."""
+        ds = self._debug_sessions.get(session_id)
+        if ds is not None and ds.state == "disconnected":
+            raise vm_disconnected_error(ds.disconnect_reason)
         client = self._bridges.get(session_id)
         if client is None or not client.is_alive:
             raise debug_not_attached_error(session_id)
@@ -346,18 +351,13 @@ class DebugManager:
                 await asyncio.shield(cleanup_task)
                 if isinstance(exc, AgentError):
                     raise
-                if self._looks_not_debuggable(str(exc)):
-                    raise app_not_debuggable_error(package) from None
                 raise bridge_not_running_error(f"attach failed: {exc}") from None
 
             if isinstance(result, dict) and "error" in result and result["error"] is not None:
                 cleanup_task = asyncio.create_task(rollback_attach())
                 await asyncio.shield(cleanup_task)
                 err = result["error"]
-                error_message = str(err.get("message", err))
-                if self._looks_not_debuggable(error_message):
-                    raise app_not_debuggable_error(package)
-                raise bridge_not_running_error(f"attach RPC error: {error_message}")
+                raise debug_attach_failed_error(package, str(err.get("message", err)))
         except asyncio.CancelledError:
             # Also covers cancellation while ordinary failure rollback is awaiting I/O.
             if cleanup_task is None:
@@ -495,6 +495,7 @@ class DebugManager:
                     "vm_version": result.get("vm_version", ds.vm_version),
                     "thread_count": thread_count,
                     "suspended": suspended,
+                    "suspended_threads": result.get("suspended_threads"),
                 }
             except Exception as exc:
                 detail = str(exc).strip() or type(exc).__name__
@@ -1194,35 +1195,23 @@ class DebugManager:
             del history[:overflow]
 
     @staticmethod
-    def _looks_not_debuggable(message: str) -> bool:
-        lowered = message.lower()
-        markers = (
-            "app_not_debuggable",
-            "not debuggable",
-            "handshake failed",
-            "jdwp",
-            "connection is closed",
-            "prematurely closed",
-        )
-        return any(marker in lowered for marker in markers)
-
-    @staticmethod
     def _normalize_disconnect_reason(reason: str) -> str:
         lowered = reason.lower()
-        if reason in {"app_crashed", "app_killed", "device_disconnected", "bridge_crashed"}:
+        if reason in {"app_exited", "app_killed", "device_disconnected", "bridge_crashed"}:
             return reason
         if any(token in lowered for token in ("transport", "device offline", "connection reset")):
             return "device_disconnected"
         if any(token in lowered for token in ("killed", "terminated", "force stop")):
             return "app_killed"
-        return "app_crashed"
+        return "app_exited"
 
     @staticmethod
     def _disconnect_remediation(reason: str) -> str:
-        if reason == "app_crashed":
-            return "The app crashed. Relaunch it and attach again."
-        if reason == "app_killed":
-            return "The app process exited. Relaunch it and attach again."
+        if reason in {"app_exited", "app_killed"}:
+            return (
+                "The app process ended. 'reliability exit-info <package>' shows whether it "
+                "crashed or was stopped. Relaunch it and attach again."
+            )
         if reason == "device_disconnected":
             return "Reconnect the device/emulator, relaunch the app, then attach again."
         if reason == "bridge_crashed":
@@ -1268,6 +1257,11 @@ class DebugManager:
             )
 
         lowered = message.lower()
+        # The message can quote names from the app, so match its start before the looser checks.
+        if lowered.startswith("err_variable_not_found: "):
+            raise _attach_context(variable_not_found_error(message.partition(": ")[2]))
+        if lowered.startswith("vm is disconnected: "):
+            raise _attach_context(vm_disconnected_error(message.partition(": ")[2]))
         if "object_collected" in lowered or "err_object_collected" in lowered:
             raise _attach_context(object_collected_error())
         if "not_suspended" in lowered or "err_not_suspended" in lowered:
@@ -1323,4 +1317,6 @@ class DebugManager:
                 )
             )
 
-        raise _attach_context(bridge_not_running_error(f"{method} RPC error: {message}"))
+        if method == "ping":
+            raise _attach_context(bridge_not_running_error(message))
+        raise _attach_context(debug_request_failed_error(method, message))

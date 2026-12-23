@@ -413,14 +413,26 @@ internal class JdiFrameValueService(
             return resolveCachedObject(root)
         }
 
-        val local =
+        if (root == "this") {
+            frame.thisObject()?.let { return it }
+        }
+
+        val locals =
             try {
-                frame.visibleVariables().firstOrNull { it.name() == root }
+                frame.visibleVariables()
             } catch (_: AbsentInformationException) {
-                null
+                emptyList()
             } catch (e: Exception) {
                 throw RpcException(INTERNAL_ERROR, "Failed to read frame locals: ${e.message ?: "unknown"}")
-            } ?: throw RpcException(INVALID_REQUEST, "Local variable not found: $root")
+            }
+        val local =
+            locals.firstOrNull { it.name() == root }
+                ?: throw RpcException(
+                    INVALID_REQUEST,
+                    "ERR_VARIABLE_NOT_FOUND: no variable '$root' in this frame, which has: " +
+                        (listOfNotNull(frame.thisObject()?.let { "this" }) + locals.map { it.name() })
+                            .joinToString().ifEmpty { "none" },
+                )
 
         return try {
             frame.getValue(local)
@@ -445,7 +457,7 @@ internal class JdiFrameValueService(
                 }
                 ?: throw RpcException(
                     INVALID_REQUEST,
-                    "Field '$fieldName' not found on ${state.mapping?.deobfuscateClass(rawClassName) ?: rawClassName}",
+                    "ERR_VARIABLE_NOT_FOUND: no field '$fieldName' on ${state.mapping?.deobfuscateClass(rawClassName) ?: rawClassName}",
                 )
         return try {
             objectRef.getValue(field)

@@ -88,7 +88,7 @@ class TestBridgeClientRequestFormat:
         ):
             await client.request("step_over", timeout_seconds=75.0)
 
-        assert exc_info.value.code == "ERR_BRIDGE_CRASHED"
+        assert exc_info.value.code == "ERR_BRIDGE_TIMEOUT"
         assert "75s" in exc_info.value.message
         assert wait_for.await_args is not None
         assert wait_for.await_args.kwargs["timeout"] == 75.0
