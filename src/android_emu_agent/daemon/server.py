@@ -2487,10 +2487,12 @@ async def reliability_compile(req: ReliabilityCompileRequest) -> EndpointRespons
     resolved = await _resolve_device_target(core, req.session_id, req.serial)
     if isinstance(resolved, JSONResponse):
         return resolved
-    serial, device, _info = resolved
+    serial, device, info = resolved
 
     try:
-        output = await core.reliability_manager.compile_package(device, req.package, req.mode)
+        output = await core.reliability_manager.compile_package(
+            device, req.package, req.mode, is_rooted=bool(info and info.is_rooted)
+        )
     except AgentError as exc:
         return _error_response(exc, status_code=400)
 
@@ -2598,7 +2600,12 @@ async def reliability_sigquit(req: ReliabilitySigquitRequest) -> EndpointRespons
     resolved = await _resolve_device_target(core, req.session_id, req.serial)
     if isinstance(resolved, JSONResponse):
         return resolved
-    serial, device, _info = resolved
+    serial, device, info = resolved
+
+    try:
+        require_root(bool(info and info.is_rooted), "send SIGQUIT to an app")
+    except AgentError as exc:
+        return _error_response(exc, status_code=403)
 
     try:
         pid = await core.reliability_manager.sigquit(device, req.package)

@@ -186,7 +186,7 @@ def reliability_dropbox_list(
 
 @dropbox_app.command("print")
 def reliability_dropbox_print(
-    tag: str = typer.Argument(..., help="DropBox tag (e.g., data_app_crash)"),
+    tag: str = typer.Argument(..., help="Tag (data_app_crash) or time of an entry, as listed"),
     device: str | None = typer.Option(None, "--device", "-d", help="Device serial"),
     session_id: str | None = typer.Option(None, "--session", "-s", help="Session ID"),
     json_output: bool = typer.Option(False, "--json", help="Output JSON"),

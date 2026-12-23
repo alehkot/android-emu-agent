@@ -127,6 +127,9 @@ def handle_output_response(resp: Any, json_output: bool = False) -> None:
     _render_http_error(resp, data)
     if _maybe_render_output(data):
         return
+    if data.get("output") == "":
+        typer.echo("✓ Done (no output)")  # A search that found nothing must not look like a result.
+        return
     if _maybe_render_done(data):
         return
     typer.echo(format_json(data))

@@ -21,6 +21,7 @@ from android_emu_agent.errors import (
     adb_command_error,
     adb_not_found_error,
     file_not_found_error,
+    package_not_found_error,
     timeout_error,
 )
 from android_emu_agent.security import ensure_private_directory
@@ -245,6 +246,11 @@ class FileManager:
         transfer_dir = f"{stage_dir}/{self._stage_name(package)}"
         stage_path = f"{transfer_dir}/{basename}"
 
+        if use_root:
+            # Root would create the folder of an app that is not installed.
+            data_dir = shlex.quote(f"/data/data/{package}")
+            if not await self._shell_su(device, f"if [ -d {data_dir} ]; then echo installed; fi"):
+                raise package_not_found_error(package)
         await self._shell_with_optional_root(
             device,
             f"mkdir -p {shlex.quote(stage_dir)} && chmod 0733 {shlex.quote(stage_dir)}",
@@ -255,6 +261,8 @@ class FileManager:
             f"mkdir -p {shlex.quote(dest_parent)} "
             f"&& cp -r {shlex.quote(stage_path)} {shlex.quote(remote_abs)}"
         )
+        if use_root:
+            stage_cmd = self._with_parent_owner(stage_cmd, remote_abs, basename)
         try:
             # The shell must own the transfer directory so cleanup can enumerate it.
             # Root-owned 0733 directories permit traversal, but not shell listing.
@@ -268,6 +276,22 @@ class FileManager:
             await self._shell(device, f"rm -rf {shlex.quote(transfer_dir)}")
         logger.info("app_file_pushed", serial=serial, local=str(local), remote=remote_abs)
         return remote_abs
+
+    @staticmethod
+    def _with_parent_owner(copy_command: str, remote_abs: str, basename: str) -> str:
+        """Give everything root creates the owner and SELinux label of the folder it lands in.
+
+        The app could not write to it otherwise, nor add files to a folder created here.
+        """
+        return (
+            f"top={shlex.quote(remote_abs)}; "
+            f'if [ -d "$top" ]; then top="$top"/{shlex.quote(basename)}; fi; '
+            'while [ ! -e "$(dirname "$top")" ]; do top="$(dirname "$top")"; done; '
+            'parent="$(dirname "$top")"; '
+            f"{copy_command} "
+            '&& chown -R "$(stat -c %u:%g "$parent")" "$top" '
+            '&& chcon -R "$(stat -c %C "$parent")" "$top"'
+        )
 
     async def find_metadata(
         self,

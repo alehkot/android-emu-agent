@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
+from uiautomator2.abstract import ShellResponse
 
 from android_emu_agent.artifacts.manager import ArtifactManager, resolve_logcat_since
 
@@ -75,7 +76,7 @@ def test_native_device_times_and_line_counts_are_unchanged(value, expected):
 @pytest.mark.usefixtures("host_timezone")
 async def test_capture_sends_fractional_epoch_with_existing_filters(tmp_path):
     device = MagicMock()
-    device.shell.side_effect = ["1234", "retained log entry"]
+    device.shell.return_value = ShellResponse("com.example.app: retained log entry", 0)
     manager = ArtifactManager(output_dir=tmp_path)
     path = await manager.pull_logs(
         device,
@@ -84,9 +85,9 @@ async def test_capture_sends_fractional_epoch_with_existing_filters(tmp_path):
         level="error",
         since="2026-10-30T11:30:00.123-04:00",
     )
-    args = shlex.split(device.shell.call_args_list[1].args[0])
-    assert args == ["logcat", "-d", "-t", "1793374200.123", "*:E", "--pid=1234"]
-    assert path.read_text() == "retained log entry"
+    args = shlex.split(device.shell.call_args_list[0].args[0])
+    assert args == ["logcat", "-d", "-v", "threadtime", "-t", "1793374200.123", "*:E"]
+    assert path.read_text() == "com.example.app: retained log entry"
 
 
 def test_whole_second_still_has_decimal_to_avoid_line_count():

@@ -6,7 +6,7 @@ import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -26,6 +26,7 @@ def _wire_local_transport(
 ) -> list[Path]:
     """Execute generated copy commands locally; no device or root access is used."""
     stages: list[Path] = []
+    owned = stage_root.with_name("owned.txt")
     monkeypatch.setattr(manager, "_stage_dir", lambda _package: str(stage_root))
 
     async def shell(_device: Any, command: str) -> str:
@@ -46,7 +47,11 @@ def _wire_local_transport(
 
     async def app_shell(device: Any, _package: str, command: str, **kwargs: Any) -> str:
         assert kwargs == {"use_root": use_root}
-        return await shell(device, command)
+        # The host has no SELinux and no root: record what would change owner instead.
+        record = (
+            f'stat() {{ echo "$3"; }}; chown() {{ echo "$2 $3" >> {shlex.quote(str(owned))}; }}'
+        )
+        return await shell(device, f"{record}; chcon() {{ :; }}; {command}")
 
     async def adb(_serial: str, args: list[str]) -> None:
         assert args[0] == "push"
@@ -57,6 +62,7 @@ def _wire_local_transport(
     monkeypatch.setattr(manager, "_shell", shell)
     monkeypatch.setattr(manager, "_shell_with_optional_root", optional_root)
     monkeypatch.setattr(manager, "_shell_app", app_shell)
+    monkeypatch.setattr(manager, "_shell_su", AsyncMock(return_value="installed"))
     monkeypatch.setattr(manager, "_run_adb", adb)
     return stages
 
@@ -198,6 +204,57 @@ async def test_app_push_directory_names_stay_inside_unique_stage(
     assert stages[0].parent.parent == stage_root
     assert (remote / basename / "config.json").read_text() == "payload"
     assert list(stage_root.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("remote", "existing", "expected"),
+    [
+        ("app/files/config.json", "app/files", "app/files app/files/config.json"),
+        ("app/a/b/config.json", "app", "app app/a"),
+        ("app/files", "app/files", "app/files app/files/config.json"),
+    ],
+    ids=["new-file", "new-folders", "into-folder"],
+)
+async def test_root_push_gives_new_entries_the_owner_of_their_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote: str, existing: str, expected: str
+) -> None:
+    """Files that root owns are useless to the app they were pushed for."""
+    source = tmp_path / "config.json"
+    source.write_text("payload")
+    (tmp_path / existing).mkdir(parents=True)
+    manager = FileManager(tmp_path / "artifacts")
+    _wire_local_transport(monkeypatch, manager, tmp_path / "stage", use_root=True)
+
+    await manager.app_push(
+        MagicMock(),
+        "emulator-5554",
+        "com.example.app",
+        str(source),
+        str(tmp_path / remote),
+        use_root=True,
+    )
+
+    assert (tmp_path / "owned.txt").read_text().replace(f"{tmp_path}/", "").strip() == expected
+
+
+@pytest.mark.asyncio
+async def test_root_push_needs_an_installed_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "config.json"
+    source.write_text("payload")
+    manager = FileManager(tmp_path / "artifacts")
+    stages = _wire_local_transport(monkeypatch, manager, tmp_path / "stage", use_root=True)
+    monkeypatch.setattr(manager, "_shell_su", AsyncMock(return_value=""))
+
+    with pytest.raises(AgentError) as caught:
+        await manager.app_push(
+            MagicMock(), "emulator-5554", "com.example.app", str(source), None, use_root=True
+        )
+
+    assert caught.value.code == "ERR_PACKAGE_NOT_FOUND"
+    assert stages == []
 
 
 @pytest.mark.asyncio

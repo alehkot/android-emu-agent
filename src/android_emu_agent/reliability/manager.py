@@ -129,11 +129,13 @@ class ReliabilityManager:
         )
 
     async def dropbox_list(self, device: AdbDevice, package: str | None) -> str:
-        output = await self._shell(device, "dumpsys dropbox")
-        if package:
-            filtered = [line for line in output.splitlines() if package in line]
-            return "\n".join(filtered)
-        return output
+        if not package:
+            return await self._shell(device, "dumpsys dropbox")
+        # The plain list does not say which app an entry is about; the entries themselves do.
+        contents = await self._shell(device, "dumpsys dropbox --print")
+        about_package = re.compile(rf"^(Process|Package): {re.escape(package)}(?![\w.])", re.M)
+        entries = [entry.strip() for entry in contents.split("=" * 40)]
+        return "\n".join(entry.splitlines()[0] for entry in entries if about_package.search(entry))
 
     async def dropbox_print(self, device: AdbDevice, tag: str) -> str:
         return await self._shell(device, f"dumpsys dropbox --print {shlex.quote(tag)}")
@@ -291,10 +293,14 @@ class ReliabilityManager:
             "output": self._format_profile(package, sections),
         }
 
-    async def compile_package(self, device: AdbDevice, package: str, mode: str) -> str:
+    async def compile_package(
+        self, device: AdbDevice, package: str, mode: str, *, is_rooted: bool = False
+    ) -> str:
         safe_package = shlex.quote(package)
         if mode == "reset":
-            return await self._shell(device, f"cmd package compile --reset {safe_package}")
+            # Before Android 14 only root may do this.
+            shell = self._shell_su if is_rooted else self._shell
+            return await shell(device, f"cmd package compile --reset {safe_package}")
         if mode == "speed":
             return await self._shell(device, f"cmd package compile -m speed -f {safe_package}")
         raise AgentError(
@@ -411,15 +417,16 @@ class ReliabilityManager:
         # inside a debuggable or profileable app instead. Emulators have no hardware counters
         # for simpleperf's default cpu-cycles event.
         target = f"-p {pid}" if is_rooted else f"--app {shlex.quote(package)}"
+        shell = self._shell_su if is_rooted else self._shell
         event = " -e cpu-clock" if is_emulator else ""
 
         cleanup_error: str | None = None
         try:
-            await self._shell(
+            await shell(
                 device,
                 (
                     f"simpleperf record {target}{event} --duration {duration_seconds} "
-                    f"-o {shlex.quote(remote_data)}"
+                    f"-o {shlex.quote(remote_data)} && chmod a+r {shlex.quote(remote_data)}"
                 ),
             )
             report = await self._shell(device, f"simpleperf report -i {shlex.quote(remote_data)}")
@@ -481,7 +488,7 @@ class ReliabilityManager:
 
     async def sigquit(self, device: AdbDevice, package: str) -> int:
         pid = await self._pidof(device, package)
-        await self._shell(device, f"kill -3 {pid}")
+        await self._shell_su(device, f"kill -3 {pid}")
         return pid
 
     async def oom_score_adj(self, device: AdbDevice, package: str, score: int) -> int:
@@ -555,7 +562,7 @@ class ReliabilityManager:
         payload: dict[str, Any] = {
             "status": "done",
             "line_count": len(lines),
-            "has_recent_exit": bool(lines),
+            "has_recent_exit": "ApplicationExitInfo #" in output,
         }
         if include_raw:
             payload["output"] = output
@@ -787,7 +794,8 @@ class ReliabilityManager:
         return await run_as_root(lambda root_command: self._shell(device, root_command), command)
 
     async def _pidof(self, device: AdbDevice, package: str) -> int:
-        output = await self._shell(device, f"pidof {shlex.quote(package)}")
+        # pidof exits with 1 when nothing matches, which is not a failed command.
+        output = await self._shell(device, f"pidof {shlex.quote(package)} || true")
         pid = output.strip().split(" ")[0] if output.strip() else ""
         if not pid.isdigit():
             raise process_not_found_error(package)

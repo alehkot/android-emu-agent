@@ -17,10 +17,7 @@ async def test_failed_logcat_preserves_existing_destination(tmp_path, package, o
     destination = tmp_path / "logs.txt"
     destination.write_text("previous evidence")
     device = MagicMock()
-    responses = [ShellResponse(output, 1)]
-    if package:
-        responses.insert(0, ShellResponse("1234", 0))
-    device.shell.side_effect = responses
+    device.shell.return_value = ShellResponse(output, 1)
 
     with pytest.raises(AgentError) as error:
         await manager.pull_logs(device, "s-test", package=package, filename="logs.txt")
@@ -34,28 +31,6 @@ async def test_failed_logcat_preserves_existing_destination(tmp_path, package, o
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fallback_status", [0, 1])
-async def test_pid_fallback_checks_final_capture_status(tmp_path, fallback_status):
-    manager = ArtifactManager(tmp_path)
-    device = MagicMock()
-    device.shell.side_effect = [
-        ShellResponse("1234", 0),
-        ShellResponse("logcat: unknown option --pid", 1),
-        ShellResponse("com.example.app: retained\ncom.other: dropped", fallback_status),
-    ]
-    if fallback_status:
-        with pytest.raises(AgentError) as error:
-            await manager.pull_logs(device, "s-test", package="com.example.app")
-        assert error.value.code == "ERR_LOGCAT_FAILED"
-        assert "--pid" not in error.value.context["command"]
-        assert not list(tmp_path.iterdir())
-    else:
-        path = await manager.pull_logs(device, "s-test", package="com.example.app")
-        assert path.read_text() == "com.example.app: retained"
-    assert device.shell.call_count == 3
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("output", ["", "logcat: Invalid time specified", "normal log line"])
 async def test_successful_logcat_preserves_output_even_when_it_looks_like_error(tmp_path, output):
     manager = ArtifactManager(tmp_path)
@@ -65,24 +40,47 @@ async def test_successful_logcat_preserves_output_even_when_it_looks_like_error(
     assert path.read_text() == output
 
 
-@pytest.mark.asyncio
-async def test_missing_pid_still_allows_successful_text_filter_fallback(tmp_path):
-    manager = ArtifactManager(tmp_path)
+LOG = """\
+--------- beginning of main
+12-23 11:01:25.623  1000  1000 I ActivityManager: Start proc 21534:com.example.app/u0a224 for next
+12-23 11:01:26.000 21534 21534 D Checkout: the cart is empty
+12-23 11:01:26.001 21600 21600 D Checkout: another app
+12-23 11:01:27.106 21534 21534 E AndroidRuntime: FATAL EXCEPTION: main
+12-23 11:01:27.106 21534 21534 E AndroidRuntime: Process: com.example.app, PID: 21534
+12-23 11:01:27.106 21534 21534 E AndroidRuntime: java.lang.IllegalStateException: boom
+12-23 11:01:27.118  1000  1000 I ActivityManager: Process com.example.app (pid 21534) has died: fg TOP
+12-23 11:01:27.200  1000  1000 I ActivityManager: Start proc 21700:com.example.app2/u0a225 for next
+12-23 11:01:27.300 21700 21700 D Checkout: an app with a longer name
+12-23 11:01:30.070 21582 21582 F libc    : Fatal signal 11 (SIGSEGV), code 0 in tid 21582
+12-23 11:01:30.197 21613 21613 F DEBUG   : pid: 21582, tid: 21582, name: app  >>> com.example.app <<<
+12-23 11:01:30.197 21613 21613 F DEBUG   : backtrace:
+12-23 11:01:33.400 21629 21634 I Checkout: relaunched"""
+
+
+def _device_with(log):
     device = MagicMock()
-    device.shell.side_effect = [
-        ShellResponse("", 1),
-        ShellResponse("com.example.app: retained\ncom.other: dropped", 0),
-    ]
-    path = await manager.pull_logs(device, "s-test", package="com.example.app")
-    assert path.read_text() == "com.example.app: retained"
+    device.shell.side_effect = lambda cmd: ShellResponse(
+        f"21582 21629\n{log}" if cmd.startswith("pidof") else log, 0
+    )
+    return device
 
 
 @pytest.mark.asyncio
-async def test_successful_pid_capture_does_not_retry_log_text_resembling_option_error(tmp_path):
-    manager = ArtifactManager(tmp_path)
-    device = MagicMock()
-    output = "com.example.app: received unknown option --pid from a child tool"
-    device.shell.side_effect = [ShellResponse("1234", 0), ShellResponse(output, 0)]
-    path = await manager.pull_logs(device, "s-test", package="com.example.app")
-    assert path.read_text() == output
-    assert device.shell.call_count == 2
+async def test_package_logs_include_the_processes_that_crashed(tmp_path):
+    """The crash is what the caller looks for, and the app has a new process by then."""
+    path = await ArtifactManager(tmp_path).pull_logs(
+        _device_with(LOG), "s-test", package="com.example.app"
+    )
+    kept = path.read_text().splitlines()
+    other = ("beginning of", "another app", "a longer name")
+    assert kept == [line for line in LOG.splitlines() if not any(text in line for text in other)]
+
+
+@pytest.mark.asyncio
+async def test_line_count_counts_the_lines_of_the_package(tmp_path):
+    device = _device_with(LOG)
+    path = await ArtifactManager(tmp_path).pull_logs(
+        device, "s-test", package="com.example.app", since=2
+    )
+    assert path.read_text().splitlines() == LOG.splitlines()[-2:]
+    assert " -t " not in device.shell.call_args_list[0].args[0]

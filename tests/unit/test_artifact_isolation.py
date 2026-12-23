@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from uiautomator2.abstract import ShellResponse
 
 from android_emu_agent.artifacts.manager import ArtifactManager
 
@@ -27,7 +28,7 @@ def device_with_content(content: str) -> MagicMock:
     image = MagicMock()
     image.save.side_effect = lambda path: Path(path).write_text(content)
     device.screenshot.return_value = image
-    device.shell.return_value = content
+    device.shell.return_value = ShellResponse(content, 0)
     return device
 
 

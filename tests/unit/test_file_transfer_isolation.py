@@ -206,6 +206,7 @@ async def test_overlapping_app_pushes_preserve_same_basename_payloads(
     with (
         patch.object(manager, "_timestamp", return_value="20261016_005400"),
         patch.object(manager, "_shell_with_optional_root", new=AsyncMock()),
+        patch.object(manager, "_shell_su", new=AsyncMock(return_value="installed")),
         patch.object(manager, "_shell_app", new=AsyncMock(side_effect=copy)),
         patch.object(manager, "_run_adb", new=AsyncMock(side_effect=adb)),
         patch.object(manager, "_shell", new=AsyncMock(side_effect=cleanup)),

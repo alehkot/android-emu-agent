@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shlex
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -51,6 +52,31 @@ class TestProcessInfo:
             "cat /proc/4321/oom_score_adj",
             "cat /proc/4321/status",
         ]
+
+    async def test_missing_process_is_not_a_failed_command(self, tmp_path: Path) -> None:
+        """pidof exits with 1 when nothing matches."""
+        from android_emu_agent.errors import AgentError
+        from android_emu_agent.reliability.manager import ReliabilityManager
+
+        def shell(command: str) -> str:
+            return subprocess.run(["sh", "-c", command], capture_output=True, text=True).stdout
+
+        with pytest.raises(AgentError) as exc_info:
+            await ReliabilityManager(tmp_path).process_info(
+                MagicMock(shell=shell), "no.such.process"
+            )
+        assert exc_info.value.code == "ERR_PROCESS_NOT_FOUND"
+
+
+@pytest.mark.parametrize(("entry", "recent"), [("", False), ("\n ApplicationExitInfo #0:", True)])
+async def test_exit_info_header_is_not_an_exit(tmp_path: Path, entry: str, recent: bool) -> None:
+    from android_emu_agent.reliability.manager import ReliabilityManager
+
+    manager = ReliabilityManager(tmp_path)
+    header = "ACTIVITY MANAGER PROCESS EXIT INFO (dumpsys activity exit-info)"
+    with patch.object(manager, "_shell", AsyncMock(return_value=header + entry)):
+        profile = await manager._exit_info_profile(MagicMock(), "com.example.app", False)
+    assert profile["has_recent_exit"] is recent
 
 
 class TestJobScheduler:
@@ -244,8 +270,33 @@ class TestMemGfxInfo:
         assert "PROFILE com.example.app" in profile["output"]
 
 
-class TestDropboxPrint:
-    """Tests for DropBoxManager entry printing."""
+class TestDropbox:
+    """Tests for DropBoxManager entries."""
+
+    @pytest.mark.asyncio
+    async def test_dropbox_list_finds_the_entries_of_a_package(self) -> None:
+        """Android lists only times and tags, so the package has to come from the entries."""
+        from android_emu_agent.reliability.manager import ReliabilityManager
+
+        def entry(time: str, process: str) -> str:
+            return (
+                f"{'=' * 40}\n{time} data_app_crash (text, 9 bytes)\nProcess: {process}\nPID: 7\n\n"
+            )
+
+        contents = (
+            "Drop box contents: 3 entries\n\n"
+            + entry("2026-01-15 10:00:00", "com.example")
+            + entry("2026-01-15 11:00:00", "com.example.other")
+            + entry("2026-01-15 12:00:00", "com.example:remote")
+        )
+        manager = ReliabilityManager()
+        with patch.object(manager, "_shell", AsyncMock(return_value=contents)):
+            output = await manager.dropbox_list(MagicMock(), "com.example")
+
+        assert output.splitlines() == [
+            "2026-01-15 10:00:00 data_app_crash (text, 9 bytes)",
+            "2026-01-15 12:00:00 data_app_crash (text, 9 bytes)",
+        ]
 
     @pytest.mark.asyncio
     async def test_dropbox_print_quotes_tag(self) -> None:
@@ -371,7 +422,7 @@ class TestNativePerformanceArtifacts:
         ("is_rooted", "is_emulator", "record"),
         [
             (False, True, "simpleperf record --app com.example.app -e cpu-clock --duration 2"),
-            (True, False, "simpleperf record -p 1234 --duration 2"),
+            (True, False, "su -c 'simpleperf record -p 1234 --duration 2"),
         ],
         ids=["emulator-without-root", "rooted-device"],
     )

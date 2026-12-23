@@ -104,6 +104,26 @@ def resolve_logcat_since(since: str | int | None) -> tuple[str | None, bool]:
     return f"{seconds}.{milliseconds:03d}", True
 
 
+def _package_pids(device: u2.Device, package: str) -> set[str]:
+    """Find the processes of a package, including those that have died."""
+    name = re.escape(package)
+    history = device.shell(
+        f"pidof {shlex.quote(package)}; "
+        "logcat -d -v threadtime -s ActivityManager:I AndroidRuntime:E DEBUG:F"
+    ).output
+    found = re.findall(
+        rf"^([\d ]+)$"  # pidof
+        rf"|\b(\d+):{name}[:/]"  # Start proc 123:PACKAGE/u0a1, Killing 123:PACKAGE/u0a1
+        rf"|\b{name}(?::\S+)?,? \(?(?:PID:|pid) (\d+)"  # a Java crash, a process that died
+        rf"|^\S+ +\S+ +(\d+) .*>>> {name}(?::\S+)? <<<",  # the dumper of a native crash
+        history,
+        re.MULTILINE,
+    )
+    # ponytail: a pid that Android reused brings another process's lines along; compare the
+    # times of the log lines if that ever matters.
+    return {pid for groups in found for group in groups for pid in group.split()}
+
+
 class ArtifactManager:
     """Manages artifact capture and storage.
 
@@ -164,64 +184,43 @@ class ArtifactManager:
         output_path = self.output_dir / filename
 
         def _pull() -> str:
-            cmd_parts = ["logcat", "-d"]
-            resolved_since, _since_is_datetime = resolve_logcat_since(since)
-            if resolved_since:
+            cmd_parts = ["logcat", "-d", "-v", "threadtime"]
+            resolved_since, since_is_datetime = resolve_logcat_since(since)
+            # A line count means lines of the package, so it applies after the package filter.
+            count = (
+                int(resolved_since) if package and resolved_since and not since_is_datetime else 0
+            )
+            if resolved_since and not count:
                 cmd_parts.extend(["-t", resolved_since])
 
             normalized_level = normalize_log_priority(level)
             if normalized_level:
                 cmd_parts.append(f"*:{normalized_level}")
 
-            package_pid: str | None = None
-            pid_filter_used = False
-            if package:
-                pid_result = device.shell(f"pidof {shlex.quote(package)}")
-                pid_output = getattr(pid_result, "output", None)
-                pid_raw = pid_output if isinstance(pid_output, str) else str(pid_result)
-                first_pid = pid_raw.strip().split(" ")[0] if pid_raw.strip() else ""
-                if first_pid.isdigit():
-                    package_pid = first_pid
-                    pid_filter_used = True
-                    cmd_parts.append(f"--pid={package_pid}")
-
             cmd = " ".join(shlex.quote(part) for part in cmd_parts)
             result = device.shell(cmd)
-            output = getattr(result, "output", None)
-            raw_output = output if isinstance(output, str) else str(result)
-
-            # Some devices don't support --pid; retry without it.
-            initial_exit_code = getattr(result, "exit_code", None)
-            if (
-                package_pid
-                and initial_exit_code != 0
-                and "unknown option --pid" in raw_output.lower()
-            ):
-                fallback_parts = [part for part in cmd_parts if not part.startswith("--pid=")]
-                fallback_cmd = " ".join(shlex.quote(part) for part in fallback_parts)
-                result = device.shell(fallback_cmd)
-                cmd = fallback_cmd
-                fallback_output = getattr(result, "output", None)
-                raw_output = fallback_output if isinstance(fallback_output, str) else str(result)
-                pid_filter_used = False
+            output: str = result.output
 
             # uiautomator2 returns diagnostics as output even when logcat fails.
-            # Validate the final capture (including a --pid retry) before package
-            # filtering can hide its error or an existing artifact is overwritten.
-            exit_code = getattr(result, "exit_code", None)
-            if isinstance(exit_code, int) and exit_code != 0:
+            # Validate the capture before package filtering can hide its error or
+            # an existing artifact is overwritten.
+            if result.exit_code != 0:
                 raise AgentError(
                     code="ERR_LOGCAT_FAILED",
-                    message=f"Logcat capture failed (exit status {exit_code})",
-                    context={"command": cmd, "exit_code": exit_code, "output": raw_output},
+                    message=f"Logcat capture failed (exit status {result.exit_code})",
+                    context={"command": cmd, "exit_code": result.exit_code, "output": output},
                     remediation="Check the device logcat diagnostic and capture options, then retry.",
                 )
+            if not package:
+                return output
 
-            if package and not pid_filter_used:
-                filtered = [line for line in raw_output.splitlines() if package in line]
-                return "\n".join(filtered)
-
-            return raw_output
+            pids = _package_pids(device, package)
+            lines = [
+                line
+                for line in output.splitlines()
+                if package in line or not pids.isdisjoint(line.split(maxsplit=3)[2:3])
+            ]
+            return "\n".join(lines[-count:])
 
         logs = await run_device_io(device, _pull)
         output_path.write_text(logs, encoding="utf-8")
