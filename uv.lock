@@ -78,7 +78,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.2.0" },
     { name = "structlog", specifier = ">=24.0.0" },
     { name = "typer", specifier = ">=0.9.0" },
-    { name = "uiautomator2", specifier = ">=3.0.0" },
+    { name = "uiautomator2", specifier = ">=3.0.0,<3.8" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.27.0" },
 ]
 provides-extras = ["dev"]
@@ -1439,18 +1439,19 @@ wheels = [
 
 [[package]]
 name = "uiautomator2"
-version = "3.5.0"
+version = "3.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "adbutils" },
+    { name = "click" },
     { name = "lxml" },
     { name = "pillow" },
     { name = "requests" },
     { name = "retry2" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4c/02/c78f737d8ed8b72e883c96e749a4c87058dd33a4670cbf5b5c28f4c9315c/uiautomator2-3.5.0.tar.gz", hash = "sha256:f6f5e402382c3a662dbda0ace89c691c8d3f9aa340412f8bbfcf5f08249a21a6", size = 5160566, upload-time = "2025-10-30T00:45:42.631Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/92/65/d6ef67f723bf791a00ea8b591b5a3a5c18f44d4689fe507b1a8a38e93006/uiautomator2-3.7.1.tar.gz", hash = "sha256:e7a21bf0840184c319c79804f7b4f40b8b6b46bc98222da2adff24522bf368fe", size = 5179125, upload-time = "2026-10-23T01:23:47.378Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9c/47/e1d1f82a9569728bb8406729989839e2c2f569dea9a0886b0c5f67659ed5/uiautomator2-3.5.0-py3-none-any.whl", hash = "sha256:3480c6f1cc3f660ba97588516340b65c61098901de355a21f06c059e316aad7a", size = 5154770, upload-time = "2025-10-30T00:45:39.755Z" },
+    { url = "https://files.pythonhosted.org/packages/25/da/0855f5a80cb43a1b83085df91c4b82078f6dfefe3e4bf24be8b0372f7a24/uiautomator2-3.7.1-py3-none-any.whl", hash = "sha256:55ccc16f7c52d3035dbc14e1400524e76510dc353f9fc4a0bfa85bf58c51cc67", size = 5176120, upload-time = "2026-10-23T01:23:45.425Z" },
 ]
 
 [[package]]
