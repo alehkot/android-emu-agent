@@ -19,6 +19,14 @@ if [[ ! -x node_modules/.bin/prettier || ! -x node_modules/.bin/markdownlint-cli
   exit 1
 fi
 
+# Formatting stages whole files, which would commit changes left out on purpose.
+partly_staged="$(git diff --name-only -- "${files[@]}")"
+if [[ -n "$partly_staged" ]]; then
+  echo "Stage or stash the rest of these files first:" >&2
+  echo "$partly_staged" >&2
+  exit 1
+fi
+
 node_modules/.bin/prettier --write "${files[@]}"
 node_modules/.bin/markdownlint-cli2 --fix "${files[@]}"
 
