@@ -195,6 +195,10 @@ def _parse_step(
     if keyword == "set-text":
         if len(values) < 2:
             raise _script_error(source_name, line_number, "set-text requires selector and text")
+        if options.keys() - {"name"}:
+            # Do not repeat the word: it is a part of the text to type, and errors are stored.
+            message = "unknown option: put text that contains '=' in quotes"
+            raise _script_error(source_name, line_number, message)
         return {
             "action": "set_text",
             "ref": _selector_token_value(value_tokens[0]),

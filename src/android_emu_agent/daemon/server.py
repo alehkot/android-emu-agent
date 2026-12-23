@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import time
 import zipfile
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
@@ -20,7 +21,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from android_emu_agent import __version__
-from android_emu_agent.actions.executor import ActionType, CoordinateTarget, SwipeDirection
+from android_emu_agent.actions.executor import (
+    ActionType,
+    CoordinateTarget,
+    SwipeDirection,
+    type_text,
+)
 from android_emu_agent.actions.selector import (
     CoordsSelector,
     FallbackSelector,
@@ -142,6 +148,15 @@ from android_emu_agent.ui.snapshotter import is_text_field
 from android_emu_agent.utils.time_parser import parse_datetime
 from android_emu_agent.validation import validate_package, validate_uri
 
+# The default traceback shows local variables, so any failure could log the text of a request.
+structlog.configure(
+    processors=[
+        *structlog.get_config()["processors"][:-1],
+        structlog.dev.ConsoleRenderer(
+            colors=sys.stdout.isatty(), exception_formatter=structlog.dev.plain_traceback
+        ),
+    ]
+)
 logger = structlog.get_logger()
 
 ResponsePayload = dict[str, Any]
@@ -1849,7 +1864,7 @@ async def _selector_action_option(
     elif action == ActionType.LONG_TAP:
         await run_device_io(device, target.long_click)
     elif action == ActionType.SET_TEXT:
-        await run_device_io(device, target.set_text, text)
+        await type_text(device, target, text)
     elif action == ActionType.CLEAR:
         await run_device_io(device, target.clear_text)
     else:

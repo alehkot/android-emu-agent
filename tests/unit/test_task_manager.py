@@ -213,7 +213,6 @@ def test_task_validate_rejects_unsupported_operations() -> None:
             "verifiers[1]: unknown key 'timout_ms'",
         ),
         ({"steps": [{"action": "home", "verify": [], "verifiers": []}]}, "steps[1]: use either"),
-        ("set-text id:x hello user=bob", "steps[1]: unknown key 'user'"),
         ("swipe up speed=3", "steps[1]: unknown key 'speed'"),
     ],
 )
@@ -224,6 +223,14 @@ def test_misspelled_keys_are_rejected(spec: dict[str, Any] | str, where: str) ->
         manager.validate(manager.parse_script(spec) if isinstance(spec, str) else spec)
     assert exc_info.value.code == "ERR_TASK_INVALID"
     assert exc_info.value.message.startswith(where)
+
+
+def test_text_with_an_equals_sign_must_be_in_quotes() -> None:
+    """Typing only "hello" would be wrong, and a stored error may not repeat the rest."""
+    with pytest.raises(AgentError) as exc_info:
+        TaskManager().parse_script("set-text id:x hello user=bob")
+    message = "<script>:1: unknown option: put text that contains '=' in quotes"
+    assert exc_info.value.message == message
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.name)

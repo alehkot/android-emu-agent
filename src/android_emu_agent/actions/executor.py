@@ -212,7 +212,7 @@ class ActionExecutor:
     async def _set_text(self, device: u2.Device, locator: LocatorBundle, text: str) -> None:
         """Set text on an element."""
         field = await self._find_field(device, locator)
-        await run_device_io(device, field.set_text, text)
+        await type_text(device, field, text)
 
     async def _clear(self, device: u2.Device, locator: LocatorBundle) -> None:
         """Clear text from an element."""
@@ -297,6 +297,20 @@ class CoordinateTarget:
     def clear_text(self) -> None:
         """Focus the field and clear its text."""
         self.set_text("")
+
+
+async def type_text(device: u2.Device, field: Any, text: str) -> None:
+    """Type into a field, keeping the text out of the error if that fails.
+
+    uiautomator2 repeats the text in its errors, and the daemon stores errors.
+    """
+    try:
+        await run_device_io(device, field.set_text, text)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Typing failed with {type(exc).__name__}. "
+            "Its message is left out because it can repeat the text."
+        ) from None
 
 
 @contextmanager

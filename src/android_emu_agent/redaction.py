@@ -27,8 +27,11 @@ def redact_sensitive_data(value: Any) -> Any:
         redacted: dict[str, Any] = {}
         for key, item in value.items():
             lowered = key.lower()
-            if _contains_marker(lowered, SENSITIVE_KEY_MARKERS) or (
-                is_text_input and lowered == "text"
+            if (
+                _contains_marker(lowered, SENSITIVE_KEY_MARKERS)
+                or (is_text_input and lowered == "text")
+                # A validation error repeats the request, or the part that is wrong.
+                or (lowered == "input" and "loc" in value)
             ):
                 redacted[key] = REDACTED
             else:
@@ -37,10 +40,14 @@ def redact_sensitive_data(value: Any) -> Any:
         path = value.get("path")
         request = redacted.get("request")
         if isinstance(path, str) and isinstance(request, dict):
-            if path == "/actions/set_text" and "text" in request:
-                request["text"] = REDACTED
+            if path == "/actions/set_text":
+                for key in request.keys() - {"session_id", "ref"}:
+                    request[key] = REDACTED
             if path.startswith("/tasks/script/") and "script" in request:
                 request["script"] = REDACTED
+            if path.startswith("/tasks/") and value.get("status_code", 200) >= 400:
+                # In a task that was refused, the text can be under any key.
+                redacted["request"] = REDACTED
         return redacted
     if isinstance(value, list):
         return [redact_sensitive_data(item) for item in value]

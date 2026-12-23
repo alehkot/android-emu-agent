@@ -320,8 +320,9 @@ default archive directory. For `trace export`, omit `--output` and use `--json` 
 response without writing a report file.
 
 Diagnostics and traces redact the text that `set-text` commands and task steps type. Snapshots in
-the trace still show what a field contains. Review traces, screenshots, and logs for sensitive app
-content before sharing them.
+the trace, and errors about an element, still show what a field contains; Android hides only the
+content of password fields. Review traces, screenshots, and logs for sensitive app content before
+sharing them.
 
 Attach the `.aea-trace.zip`, exported Markdown, and any screenshots or logs collected during the
 same run.
