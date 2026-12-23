@@ -51,22 +51,40 @@ def stale_ref_error(ref: str, ref_generation: int, current_generation: int) -> A
 
 
 def not_found_error(ref_or_selector: str, locator: dict[str, Any] | None = None) -> AgentError:
-    """Create error for element not found."""
+    """Create error for a selector that matches nothing, or a ref whose element is not there."""
+    if locator is None:
+        return AgentError(
+            code="ERR_NOT_FOUND",
+            message=f"Element not found: {ref_or_selector}",
+            context={"target": ref_or_selector, "locator": None},
+            remediation=(
+                "Take a new snapshot with 'ui snapshot' and verify element exists. Selectors see "
+                "only the focused window: use a ^ref for popups such as search suggestions."
+            ),
+        )
+    label = f' ("{locator["label"]}")' if locator.get("label") else ""
     return AgentError(
         code="ERR_NOT_FOUND",
-        message=f"Element not found: {ref_or_selector}",
+        message=f"Element is not on screen as it was in the snapshot: {ref_or_selector}{label}",
         context={"target": ref_or_selector, "locator": locator},
-        remediation="Take a new snapshot with 'ui snapshot' and verify element exists",
+        remediation=(
+            "It is gone, or its id, text or description changed. Take a new snapshot with "
+            "'ui snapshot' and use a fresh ^ref. If its text never stops changing, as in a "
+            "timer, use an id: or text-matches: selector."
+        ),
     )
 
 
-def blocked_input_error(reason: str) -> AgentError:
-    """Create error for blocked input (overlay, IME, security)."""
+def not_editable_error(target: str, class_name: str) -> AgentError:
+    """Create error for typing into something that is not a text field."""
     return AgentError(
-        code="ERR_BLOCKED_INPUT",
-        message=f"Input blocked: {reason}",
-        context={"reason": reason},
-        remediation="Try 'wait idle', 'back', or check for system dialogs",
+        code="ERR_NOT_EDITABLE",
+        message=f"Not a text field: {target} ({class_name})",
+        context={"target": target, "class": class_name},
+        remediation=(
+            "Take a snapshot and target an element with role 'textfield'. "
+            "For a custom editor that does not report one, use coords:x,y."
+        ),
     )
 
 
@@ -354,7 +372,10 @@ def invalid_selector_error(selector: str) -> AgentError:
         code="ERR_INVALID_SELECTOR",
         message=f"Invalid selector: {selector}",
         context={"selector": selector},
-        remediation='Use ^ref, text:"...", id:..., desc:"...", or coords:x,y',
+        remediation=(
+            "Use ^ref, text:..., id:..., desc:..., or coords:x,y. For the shell, put single quotes "
+            "around a selector that needs its own quotes: 'text:\"Order id: 5\"'."
+        ),
     )
 
 

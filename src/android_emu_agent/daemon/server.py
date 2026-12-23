@@ -9,7 +9,7 @@ import time
 import zipfile
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import md5
 from pathlib import Path
 from typing import Any, cast
@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from android_emu_agent import __version__
-from android_emu_agent.actions.executor import ActionType, SwipeDirection
+from android_emu_agent.actions.executor import ActionType, CoordinateTarget, SwipeDirection
 from android_emu_agent.actions.selector import (
     CoordsSelector,
     FallbackSelector,
@@ -125,6 +125,7 @@ from android_emu_agent.errors import (
     ambiguous_selector_error,
     device_offline_error,
     log_follow_unsupported_error,
+    not_editable_error,
     not_found_error,
     session_expired_error,
     stale_ref_error,
@@ -134,6 +135,8 @@ from android_emu_agent.reliability.manager import DEFAULT_EVENTS_PATTERN, TRIM_L
 from android_emu_agent.security import daemon_socket_path, secure_socket
 from android_emu_agent.tasks import TaskCall
 from android_emu_agent.ui.ref_resolver import LocatorBundle
+from android_emu_agent.ui.refs import ref_generation
+from android_emu_agent.ui.snapshotter import is_text_field
 from android_emu_agent.utils.time_parser import parse_datetime
 from android_emu_agent.validation import validate_package, validate_uri
 
@@ -288,16 +291,6 @@ def _format_file_matches(matches: list[FileMatch]) -> str:
     return "\n".join(lines)
 
 
-def _selector_from_locator(locator: LocatorBundle) -> dict[str, str] | None:
-    if locator.resource_id:
-        return {"resourceId": locator.resource_id}
-    if locator.content_desc:
-        return {"description": locator.content_desc}
-    if locator.text:
-        return {"text": locator.text}
-    return None
-
-
 def _bounds_from_info(info: Any) -> list[int] | None:
     """Extract [left, top, right, bottom] bounds from uiautomator2 metadata."""
     if isinstance(info, dict):
@@ -386,18 +379,20 @@ async def _resolve_swipe_bounds(
             status_code=400,
         )
 
+    missing = not_found_error(container)
     for option in selector_options:
         warning: str | None = None
         if isinstance(option, RefSelector):
-            locator, warning = await _resolve_ref_target(core, session_id, option.ref, generation)
-            if not locator:
-                continue
-            if warning is None and locator.generation < generation:
-                return _error_response(
-                    stale_ref_error(option.ref, locator.generation, generation),
-                    status_code=409,
+            try:
+                locator, warning = await _resolve_usable_ref(
+                    core, session_id, option.ref, generation
                 )
-            bounds = locator.bounds
+                bounds = (await core.action_executor.locate(device, locator)).bounds
+            except AgentError as exc:
+                if exc.code not in NO_SUCH_ELEMENT_CODES:
+                    return _error_response(exc, status_code=409)
+                missing = exc
+                continue
         else:
             kwargs = option.to_u2_kwargs()
             element = device(**kwargs)
@@ -426,7 +421,7 @@ async def _resolve_swipe_bounds(
         assert bounds is not None
         return bounds, warning
 
-    return _error_response(not_found_error(container), status_code=404)
+    return _missing_target_response(missing)
 
 
 def _json_body_from_bytes(body: bytes, content_type: str) -> dict[str, Any] | None:
@@ -667,13 +662,56 @@ async def _resolve_ref_target(
 
     rebound = await _rebind_stale_locator(core, session_id, locator, current_generation)
     if rebound:
+        label = f' ("{rebound.label}")' if rebound.label else ""
         warning = (
-            f"Used stale ref {ref}; rebound against generation {current_generation}. "
+            f"Used stale ref {ref} as {rebound.ref}{label} of the latest snapshot. "
             "Take a new snapshot for reliable refs."
         )
         return rebound, warning
 
     return locator, None
+
+
+# What an action on a ref reports when that ref leads to no element, so a "||" chain moves on.
+NO_SUCH_ELEMENT_CODES = {"ERR_NOT_FOUND", "ERR_STALE_REF"}
+
+
+async def _resolve_usable_ref(
+    core: DaemonCore, session_id: str, ref: str, generation: int
+) -> tuple[LocatorBundle, str | None]:
+    """Resolve a ref to act on, or explain why it cannot be used."""
+    locator, warning = await _resolve_ref_target(core, session_id, ref, generation)
+    if locator is None:
+        raise _unknown_ref_error(ref, generation)
+    if warning is None and locator.generation < generation:
+        raise stale_ref_error(ref, locator.generation, generation)
+    return locator, warning
+
+
+def _unknown_ref_error(ref: str, generation: int) -> AgentError:
+    """Explain a ref that resolves to nothing: only the latest snapshots' refs are kept."""
+    issued = ref_generation(ref)
+    if issued is not None and issued < generation:
+        return stale_ref_error(ref, issued, generation)
+    return not_found_error(ref)
+
+
+def _missing_target_response(error: AgentError) -> JSONResponse:
+    return _error_response(error, status_code=409 if error.code == "ERR_STALE_REF" else 404)
+
+
+async def _wait_target(core: DaemonCore, session_id: str, locator: LocatorBundle) -> LocatorBundle:
+    """Return what a wait on a ref watches for.
+
+    Its id alone, if no other element in the snapshot had it: the text of an element that
+    stays may change, as on a button that counts down. List rows share an id, so they need all.
+    """
+    if not locator.resource_id:
+        return locator
+    peers = await _current_generation_refs(core, session_id, locator.generation)
+    if sum(peer.resource_id == locator.resource_id for peer in peers) > 1:
+        return locator
+    return replace(locator, content_desc=None, text=None, label=None, hint=None)
 
 
 @app.get("/health")
@@ -1672,12 +1710,20 @@ async def _action_with_locator(
     except AgentError as exc:
         return _error_response(exc, status_code=400)
 
-    if not isinstance(selector, RefSelector):
-        options = selector.options if isinstance(selector, FallbackSelector) else [selector]
+    if isinstance(selector, RefSelector):
         try:
-            for option in options:
-                if isinstance(option, RefSelector):
-                    result = await _execute_ref_action(
+            return await _execute_ref_action(
+                core, device, req.session_id, session.generation, selector.ref, action, **kwargs
+            )
+        except AgentError as exc:
+            return _missing_target_response(exc)
+
+    missing = not_found_error(req.ref)
+    try:
+        for option in selector.options if isinstance(selector, FallbackSelector) else [selector]:
+            if isinstance(option, RefSelector):
+                try:
+                    payload = await _execute_ref_action(
                         core,
                         device,
                         req.session_id,
@@ -1686,41 +1732,30 @@ async def _action_with_locator(
                         action,
                         **kwargs,
                     )
-                    if result is None:
-                        continue
-                    if isinstance(result, dict) and result.get("status") == "done":
-                        result["selector"] = req.ref
-                        result["matched_selector"] = option.ref
-                    return result
-                matched = await _selector_action_option(
-                    device,
-                    option,
-                    action,
-                    text=kwargs.get("text", ""),
-                )
-                if matched:
-                    payload = {"status": "done", "selector": req.ref}
-                    if isinstance(selector, FallbackSelector):
-                        payload["matched_selector"] = matched
-                    return payload
-        except AgentError as exc:
-            return _error_response(exc, status_code=409)
-        except Exception as exc:
-            return _action_failure_response(action, req.ref, exc)
-        return _error_response(not_found_error(req.ref), status_code=404)
-
-    result = await _execute_ref_action(
-        core,
-        device,
-        req.session_id,
-        session.generation,
-        selector.ref,
-        action,
-        **kwargs,
-    )
-    if result is None:
-        return _error_response(not_found_error(req.ref), status_code=404)
-    return result
+                except AgentError as exc:
+                    missing = exc
+                    continue
+                if payload["status"] == "done":
+                    return {**payload, "selector": req.ref, "matched_selector": option.ref}
+                if payload["error"]["code"] in NO_SUCH_ELEMENT_CODES:
+                    continue
+                return payload
+            matched = await _selector_action_option(
+                device,
+                option,
+                action,
+                text=kwargs.get("text", ""),
+            )
+            if matched:
+                payload = {"status": "done", "selector": req.ref}
+                if isinstance(selector, FallbackSelector):
+                    payload["matched_selector"] = matched
+                return payload
+    except AgentError as exc:
+        return _error_response(exc, status_code=409)
+    except Exception as exc:
+        return _action_failure_response(action, req.ref, exc)
+    return _missing_target_response(missing)
 
 
 async def _execute_ref_action(
@@ -1731,17 +1766,9 @@ async def _execute_ref_action(
     ref: str,
     action: ActionType,
     **kwargs: Any,
-) -> EndpointResponse | None:
-    """Resolve and execute one ref action, returning None only when the ref is absent."""
-    locator, warning = await _resolve_ref_target(core, session_id, ref, generation)
-    if not locator:
-        return None
-    if warning is None and locator.generation < generation:
-        return _error_response(
-            stale_ref_error(ref, locator.generation, generation),
-            status_code=409,
-        )
-
+) -> ResponsePayload:
+    """Execute one ref action, raising an AgentError only when the ref cannot be used."""
+    locator, warning = await _resolve_usable_ref(core, session_id, ref, generation)
     result = await core.action_executor.execute(device, action, locator, **kwargs)
     payload = result.to_dict()
     if warning and payload.get("status") == "done":
@@ -1772,42 +1799,36 @@ async def _selector_action_option(
     text: str = "",
 ) -> str | None:
     """Execute an action when one non-ref selector option identifies exactly one target."""
-    if isinstance(selector, CoordsSelector):
-        matched = f"coords:{selector.x},{selector.y}"
-        if action == ActionType.TAP:
-            await run_device_io(device, device.click, selector.x, selector.y)
-        elif action == ActionType.LONG_TAP:
-            await run_device_io(device, device.long_click, selector.x, selector.y)
-        elif action == ActionType.SET_TEXT:
-            await run_device_io(device, device.click, selector.x, selector.y)
-            if text:
-                await run_device_io(device, device.send_keys, text, clear=True)
-            else:
-                await run_device_io(device, device.clear_text)
-        elif action == ActionType.CLEAR:
-            await run_device_io(device, device.click, selector.x, selector.y)
-            await run_device_io(device, device.clear_text)
-        else:
-            return None
-        return matched
     if isinstance(selector, (RefSelector, FallbackSelector)):
         return None
-    kwargs = selector.to_u2_kwargs()
-    element = device(**kwargs)
-    match_count = await _selector_match_count(device, element)
-    if match_count == 0:
-        return None
-    label = _selector_label(kwargs)
-    if match_count > 1:
-        raise ambiguous_selector_error(label, match_count)
+    target: Any
+    if isinstance(selector, CoordsSelector):
+        label = f"coords:{selector.x},{selector.y}"
+        target = CoordinateTarget(device, selector.x, selector.y)
+    else:
+        kwargs = selector.to_u2_kwargs()
+        target = device(**kwargs)
+        match_count = await _selector_match_count(device, target)
+        if match_count == 0:
+            return None
+        label = _selector_label(kwargs)
+        if match_count > 1:
+            raise ambiguous_selector_error(label, match_count)
+        if action in {ActionType.SET_TEXT, ActionType.CLEAR}:
+            # uiautomator2 taps an element before it types, which would press a button.
+            info = await run_device_io(device, getattr, target, "info")
+            class_name = info.get("className") or ""
+            if not is_text_field(class_name):
+                raise not_editable_error(label, class_name)
+
     if action == ActionType.TAP:
-        await run_device_io(device, element.click)
+        await run_device_io(device, target.click)
     elif action == ActionType.LONG_TAP:
-        await run_device_io(device, element.long_click)
+        await run_device_io(device, target.long_click)
     elif action == ActionType.SET_TEXT:
-        await run_device_io(device, element.set_text, text)
+        await run_device_io(device, target.set_text, text)
     elif action == ActionType.CLEAR:
-        await run_device_io(device, element.clear_text)
+        await run_device_io(device, target.clear_text)
     else:
         return None
     return label
@@ -1881,17 +1902,17 @@ async def wait_exists(req: WaitSelectorRequest) -> EndpointResponse:
     if not device:
         return _error_response(device_offline_error(session.device_serial), status_code=404)
 
-    selector: Mapping[str, str | bool] | None = req.selector
+    target: Mapping[str, str | bool] | LocatorBundle | None = req.selector
     warning: str | None = None
     if req.ref:
         locator, warning = await _resolve_ref_target(
             core, req.session_id, req.ref, session.generation
         )
         if not locator:
-            return _error_response(not_found_error(req.ref), status_code=404)
-        selector = _selector_from_locator(locator)
+            return _missing_target_response(_unknown_ref_error(req.ref, session.generation))
+        target = await _wait_target(core, req.session_id, locator)
 
-    if not selector:
+    if not target:
         return _error_response(
             AgentError(
                 code="ERR_SELECTOR_REQUIRED",
@@ -1903,7 +1924,7 @@ async def wait_exists(req: WaitSelectorRequest) -> EndpointResponse:
         )
 
     timeout = (req.timeout_ms or 0) / 1000 if req.timeout_ms else None
-    result = await core.wait_engine.wait_exists(device, selector, timeout=timeout)
+    result = await core.wait_engine.wait_exists(device, target, timeout=timeout)
     payload = result.to_dict()
     if req.ref and warning:
         payload["warning"] = warning
@@ -1921,17 +1942,17 @@ async def wait_gone(req: WaitSelectorRequest) -> EndpointResponse:
     if not device:
         return _error_response(device_offline_error(session.device_serial), status_code=404)
 
-    selector: Mapping[str, str | bool] | None = req.selector
+    target: Mapping[str, str | bool] | LocatorBundle | None = req.selector
     warning: str | None = None
     if req.ref:
         locator, warning = await _resolve_ref_target(
             core, req.session_id, req.ref, session.generation
         )
         if not locator:
-            return _error_response(not_found_error(req.ref), status_code=404)
-        selector = _selector_from_locator(locator)
+            return _missing_target_response(_unknown_ref_error(req.ref, session.generation))
+        target = await _wait_target(core, req.session_id, locator)
 
-    if not selector:
+    if not target:
         return _error_response(
             AgentError(
                 code="ERR_SELECTOR_REQUIRED",
@@ -1943,7 +1964,7 @@ async def wait_gone(req: WaitSelectorRequest) -> EndpointResponse:
         )
 
     timeout = (req.timeout_ms or 0) / 1000 if req.timeout_ms else None
-    result = await core.wait_engine.wait_gone(device, selector, timeout=timeout)
+    result = await core.wait_engine.wait_gone(device, target, timeout=timeout)
     payload = result.to_dict()
     if req.ref and warning:
         payload["warning"] = warning

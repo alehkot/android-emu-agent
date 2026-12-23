@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
@@ -67,6 +68,24 @@ BOOLEAN_SELECTOR_KEYS = {
     "focused": "focused",
     "scrollable": "scrollable",
 }
+
+_TEXT_PREFIXES = (
+    "text:",
+    "text-contains:",
+    "text-matches:",
+    "label:",
+    "desc:",
+    "desc-contains:",
+    "desc-matches:",
+)
+_WORD_PREFIXES = ("id:", "id-matches:", "class:", *(f"{key}:" for key in BOOLEAN_SELECTOR_KEYS))
+_PREFIX = rf"(?<![^\s|])(?:{'|'.join(_TEXT_PREFIXES + _WORD_PREFIXES)})"
+# The shell strips quotes: text:"Don't allow" arrives here as text:Don't allow. So a quote only
+# delimits a value right after a prefix; anywhere else it is part of the text.
+_QUOTED_VALUE = re.compile(rf"""({_PREFIX}\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""", re.DOTALL)
+_UNCLOSED_QUOTE = re.compile(rf"""{_PREFIX}\s*["']""")
+_FALLBACK_SEPARATOR = re.compile(r"(?<!\\)\|\|")
+_COMPOUND_SEPARATOR = re.compile(rf"(?<!\\)\s+(?={_PREFIX})")
 
 
 @dataclass
@@ -257,17 +276,15 @@ def parse_selector(target: str) -> Selector:
     if not target:
         raise invalid_selector_error(target)
 
-    fallback_parts = _split_fallbacks(target)
+    fallback_parts = _split(target, _FALLBACK_SEPARATOR)
     if len(fallback_parts) > 1:
-        if any(not part.strip() for part in fallback_parts):
-            raise invalid_selector_error(target)
-        return FallbackSelector(
-            options=[parse_selector(part.strip()) for part in fallback_parts if part.strip()]
-        )
+        return FallbackSelector(options=[parse_selector(part) for part in fallback_parts])
 
-    compound_parts = _split_compound(target)
-    if len(compound_parts) > 1 and not _is_unquoted_value_selector(compound_parts):
+    compound_parts = _split(target, _COMPOUND_SEPARATOR)
+    if len(compound_parts) > 1:
         return U2Selector(kwargs=_compound_kwargs(compound_parts, target))
+    if not target.startswith(_TEXT_PREFIXES) and re.search(r"\s", _mask_quoted(target).strip()):
+        raise invalid_selector_error(target)
 
     if target.startswith("^"):
         return RefSelector(ref=target)
@@ -330,90 +347,28 @@ def _selector_value(target: str, prefix: str) -> str:
     return value
 
 
-def _split_fallbacks(target: str) -> list[str]:
-    parts: list[str] = []
-    start = 0
-    in_single = False
-    in_double = False
-    escaped = False
-    index = 0
-    while index < len(target):
-        char = target[index]
-        if escaped:
-            escaped = False
-            index += 1
-            continue
-        if char == "\\":
-            escaped = True
-            index += 1
-            continue
-        if char == "'" and not in_double:
-            in_single = not in_single
-        elif char == '"' and not in_single:
-            in_double = not in_double
-        elif char == "|" and not in_single and not in_double and target[index : index + 2] == "||":
-            parts.append(target[start:index])
-            start = index + 2
-            index += 1
-        index += 1
-    parts.append(target[start:])
-    return parts
+def _mask_quoted(target: str) -> str:
+    """Blank out quoted values, keeping every position."""
+    return _QUOTED_VALUE.sub(lambda match: match[1] + "x" * len(match[2]), target)
 
 
-def _split_compound(target: str) -> list[str]:
-    parts: list[str] = []
-    current: list[str] = []
-    in_single = False
-    in_double = False
-    escaped = False
-    for char in target:
-        if escaped:
-            current.append(char)
-            escaped = False
-            continue
-        if char == "\\":
-            current.append(char)
-            escaped = True
-            continue
-        if char == "'" and not in_double:
-            current.append(char)
-            in_single = not in_single
-            continue
-        if char == '"' and not in_single:
-            current.append(char)
-            in_double = not in_double
-            continue
-        if char.isspace() and not in_single and not in_double:
-            if current:
-                parts.append("".join(current))
-                current = []
-            continue
-        current.append(char)
-    if in_single or in_double:
+def _split(target: str, separator: re.Pattern[str]) -> list[str]:
+    """Split at a separator that is not inside a quoted value."""
+    masked = _mask_quoted(target)
+    if _UNCLOSED_QUOTE.search(masked):
         raise invalid_selector_error(target)
-    if current:
-        parts.append("".join(current))
-    return parts
-
-
-def _is_unquoted_value_selector(parts: list[str]) -> bool:
-    if len(parts) <= 1:
-        return False
-    value_prefixes = (
-        "text:",
-        "text-contains:",
-        "text-matches:",
-        "label:",
-        "desc:",
-        "desc-contains:",
-        "desc-matches:",
-    )
-    return parts[0].startswith(value_prefixes) and all(":" not in part for part in parts[1:])
+    cuts = [match.span() for match in separator.finditer(masked)]
+    starts = [0, *(end for _, end in cuts)]
+    ends = [*(start for start, _ in cuts), len(target)]
+    return [target[start:end].strip() for start, end in zip(starts, ends, strict=True)]
 
 
 def _compound_kwargs(parts: list[str], original: str) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
     for part in parts:
+        # "text:Order id: 5" could mean a label or two selectors, so it needs quotes.
+        if re.match(rf"{_PREFIX}\s", part):
+            raise invalid_selector_error(original)
         selector = parse_selector(part)
         if isinstance(selector, (RefSelector, CoordsSelector, FallbackSelector)):
             raise invalid_selector_error(original)

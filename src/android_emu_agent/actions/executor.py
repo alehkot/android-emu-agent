@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -10,8 +12,14 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from android_emu_agent.device.io import run_device_io
-from android_emu_agent.errors import AgentError, ambiguous_selector_error
+from android_emu_agent.errors import (
+    AgentError,
+    ambiguous_selector_error,
+    not_editable_error,
+    not_found_error,
+)
 from android_emu_agent.ui.ref_resolver import LocatorBundle
+from android_emu_agent.ui.snapshotter import ElementNode, find_on_screen
 
 if TYPE_CHECKING:
     import uiautomator2 as u2
@@ -192,24 +200,24 @@ class ActionExecutor:
             )
 
     async def _tap(self, device: u2.Device, locator: LocatorBundle) -> None:
-        """Tap an element using locator strategies."""
-        element = await self._find_element(device, locator)
-        await run_device_io(device, element.click)
+        """Tap an element where it is now."""
+        element = await self.locate(device, locator)
+        await run_device_io(device, CoordinateTarget.center_of(device, element).click)
 
     async def _long_tap(self, device: u2.Device, locator: LocatorBundle) -> None:
-        """Long tap an element."""
-        element = await self._find_element(device, locator)
-        await run_device_io(device, element.long_click)
+        """Long tap an element where it is now."""
+        element = await self.locate(device, locator)
+        await run_device_io(device, CoordinateTarget.center_of(device, element).long_click)
 
     async def _set_text(self, device: u2.Device, locator: LocatorBundle, text: str) -> None:
         """Set text on an element."""
-        element = await self._find_element(device, locator, use_label=False)
-        await run_device_io(device, element.set_text, text)
+        field = await self._find_field(device, locator)
+        await run_device_io(device, field.set_text, text)
 
     async def _clear(self, device: u2.Device, locator: LocatorBundle) -> None:
         """Clear text from an element."""
-        element = await self._find_element(device, locator, use_label=False)
-        await run_device_io(device, element.clear_text)
+        field = await self._find_field(device, locator)
+        await run_device_io(device, field.clear_text)
 
     async def _press_back(self, device: u2.Device) -> None:
         """Press back button."""
@@ -223,91 +231,51 @@ class ActionExecutor:
         """Press recents button."""
         await run_device_io(device, device.press, "recent")
 
-    async def _find_element(
-        self, device: u2.Device, locator: LocatorBundle, *, use_label: bool = True
-    ) -> Any:
-        """Find element using locator bundle strategies.
+    async def locate(self, device: u2.Device, locator: LocatorBundle) -> ElementNode:
+        """Find a ref's element on the current screen, or fail if nothing looks like it now."""
+        found = await run_device_io(device, find_on_screen, device, locator)
+        if len(found) > 1:
+            # Look-alikes, such as a "Delete" button in every row, differ only in their place.
+            found = [element for element in found if element.bounds == locator.bounds] or found
+        if not found:
+            raise not_found_error(locator.ref, locator.to_dict())
+        if len(found) > 1:
+            raise ambiguous_selector_error(locator.ref, len(found))
+        return found[0]
 
-        Text edits pass ``use_label=False``: a borrowed label matches the descendant it came
-        from, such as a Compose text field's floating "Name" label, which ignores set_text.
-        Those edits fall through to the coordinate proxy, which focuses the field and types.
+    async def _find_field(self, device: u2.Device, locator: LocatorBundle) -> Any:
+        """Find a text field, as uiautomator2's own element if a selector can single it out.
+
+        That types without switching the phone's keyboard, which a CoordinateTarget has to do.
         """
-        selector_candidates: list[dict[str, str]] = []
-
-        # Strategy 1: resource-id (most reliable)
-        if locator.resource_id:
-            selector_candidates.append({"resourceId": locator.resource_id})
-
-        # Strategy 2: content-desc
-        if locator.content_desc:
-            selector_candidates.append({"description": locator.content_desc})
-
-        # Strategy 3: text match
-        if locator.text:
-            selector_candidates.append({"text": locator.text})
-
-        # Strategy 4: semantic label fallback for Compose/Litho host views
-        if (
-            use_label
-            and locator.label
-            and locator.label not in {locator.text, locator.content_desc}
-        ):
-            selector_candidates.extend(({"description": locator.label}, {"text": locator.label}))
-
-        ambiguous_match: tuple[str, int] | None = None
-        for kwargs in selector_candidates:
-            element = device(**kwargs)
-            match_count = int(await run_device_io(device, getattr, element, "count"))
-            if match_count == 1:
-                return element
-            if match_count > 1:
-                selector_label = " ".join(f"{key}:{value}" for key, value in kwargs.items())
-                ambiguous_match = ambiguous_match or (selector_label, match_count)
-                logger.warning(
-                    "ambiguous_ref_selector_skipped",
-                    ref=locator.ref,
-                    selector=selector_label,
-                    match_count=match_count,
-                )
-
-        # Strategy 5: bounds (coordinate fallback)
-        if self._bounds_are_usable(locator.bounds):
-            # Calculate center point
-            x = (locator.bounds[0] + locator.bounds[2]) // 2
-            y = (locator.bounds[1] + locator.bounds[3]) // 2
-            logger.warning("using_coordinate_fallback", ref=locator.ref, x=x, y=y)
-            # Return a coordinate-based "element" proxy
-            return _CoordinateProxy(device, x, y)
-
-        if ambiguous_match:
-            selector_label, match_count = ambiguous_match
-            raise ambiguous_selector_error(selector_label, match_count)
-
-        raise AgentError(
-            code="ERR_NOT_FOUND",
-            message=f"Element not found: {locator.ref}",
-            context={"ref": locator.ref, "locator": locator.to_dict()},
-            remediation="Take a new snapshot and use a fresh ^ref",
-        )
-
-    @staticmethod
-    def _bounds_are_usable(bounds: list[int]) -> bool:
-        """Return whether stored ref bounds identify a non-empty rectangle."""
-        return (
-            len(bounds) == 4
-            and all(isinstance(value, int) for value in bounds)
-            and bounds[2] > bounds[0]
-            and bounds[3] > bounds[1]
-        )
+        if not locator.editable:
+            raise not_editable_error(locator.ref, locator.class_name)
+        element = await self.locate(device, locator)
+        names = {
+            "className": element.class_name,
+            "resourceId": element.resource_id,
+            "description": element.content_desc,
+            "text": element.text,
+        }
+        field = device(**{key: value for key, value in names.items() if value})
+        if int(await run_device_io(device, getattr, field, "count")) == 1:
+            return field
+        return CoordinateTarget.center_of(device, element)
 
 
-class _CoordinateProxy:
-    """Proxy for coordinate-based actions when element lookup fails."""
+class CoordinateTarget:
+    """A point on the screen that takes the same actions as a uiautomator2 element."""
 
     def __init__(self, device: u2.Device, x: int, y: int) -> None:
         self._device = device
         self._x = x
         self._y = y
+
+    @classmethod
+    def center_of(cls, device: u2.Device, element: ElementNode) -> CoordinateTarget:
+        """Aim at the middle of an element."""
+        left, top, right, bottom = element.bounds
+        return cls(device, (left + right) // 2, (top + bottom) // 2)
 
     def click(self) -> None:
         """Click at coordinates."""
@@ -320,12 +288,23 @@ class _CoordinateProxy:
     def set_text(self, text: str) -> None:
         """Focus the field and replace its text."""
         self._device.click(self._x, self._y)
-        if text:
-            self._device.send_keys(text, clear=True)
-        else:
-            self._device.clear_text()
+        with _phone_keyboard_restored(self._device):
+            if text:
+                self._device.send_keys(text, clear=True)
+            else:
+                self._device.clear_text()
 
     def clear_text(self) -> None:
         """Focus the field and clear its text."""
-        self._device.click(self._x, self._y)
-        self._device.clear_text()
+        self.set_text("")
+
+
+@contextmanager
+def _phone_keyboard_restored(device: u2.Device) -> Generator[None, None, None]:
+    """Put the phone's keyboard back: uiautomator2 types with its own and leaves that one on."""
+    keyboard = device.current_ime()
+    try:
+        yield
+    finally:
+        if device.current_ime() != keyboard:
+            device.shell(["ime", "set", keyboard])

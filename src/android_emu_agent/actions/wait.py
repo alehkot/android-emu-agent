@@ -13,6 +13,8 @@ import structlog
 
 from android_emu_agent.device.io import run_device_io
 from android_emu_agent.errors import AgentError
+from android_emu_agent.ui.ref_resolver import LocatorBundle
+from android_emu_agent.ui.snapshotter import find_on_screen
 
 if TYPE_CHECKING:
     import uiautomator2 as u2
@@ -188,30 +190,30 @@ class WaitEngine:
     async def wait_exists(
         self,
         device: u2.Device,
-        selector: Mapping[str, str | bool],
+        target: Mapping[str, str | bool] | LocatorBundle,
         timeout: float | None = None,
     ) -> WaitResult:
-        """Wait for an element to exist."""
+        """Wait for an element, given as selector kwargs or as a ref's locator, to exist."""
         return await self._poll_condition(
             device,
-            predicate=lambda: self._check_exists(device, selector),
+            predicate=lambda: self._check_exists(device, target),
             timeout=timeout,
-            error_message=f"Element not found: {selector}",
+            error_message=f"Element not found: {self._describe(target)}",
             remediation="Element may not appear; check selector",
         )
 
     async def wait_gone(
         self,
         device: u2.Device,
-        selector: Mapping[str, str | bool],
+        target: Mapping[str, str | bool] | LocatorBundle,
         timeout: float | None = None,
     ) -> WaitResult:
-        """Wait for an element to disappear."""
+        """Wait for an element, given as selector kwargs or as a ref's locator, to disappear."""
         return await self._poll_condition(
             device,
-            predicate=lambda: not self._check_exists(device, selector),
+            predicate=lambda: not self._check_exists(device, target),
             timeout=timeout,
-            error_message=f"Element still present: {selector}",
+            error_message=f"Element still present: {self._describe(target)}",
             remediation="Element may be persistent; try different approach",
         )
 
@@ -314,9 +316,17 @@ class WaitEngine:
         current = info.get("activity", "")
         return pattern in current
 
-    def _check_exists(self, device: u2.Device, selector: Mapping[str, str | bool]) -> bool:
+    def _check_exists(
+        self, device: u2.Device, target: Mapping[str, str | bool] | LocatorBundle
+    ) -> bool:
         """Check if element exists."""
-        return bool(device(**selector).exists())
+        if isinstance(target, LocatorBundle):
+            return bool(find_on_screen(device, target))
+        return bool(device(**target).exists())
+
+    @staticmethod
+    def _describe(target: Mapping[str, str | bool] | LocatorBundle) -> str:
+        return target.ref if isinstance(target, LocatorBundle) else str(target)
 
     def _check_text(self, device: u2.Device, text: str) -> bool:
         """Check if text exists on screen."""

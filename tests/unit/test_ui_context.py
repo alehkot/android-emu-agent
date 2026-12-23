@@ -19,8 +19,6 @@ async def test_resolve_parses_android_36_top_resumed_activity() -> None:
             return "topResumedActivity=ActivityRecord{123 u0 com.example.app/.MainActivity t77}"
         if command.startswith("dumpsys window"):
             return "mCurrentFocus=Window{abc u0 com.example.app/com.example.app.MainActivity}"
-        if command.startswith("dumpsys input |"):
-            return "SurfaceOrientation: 0"
         return ""
 
     device.shell.side_effect = shell
@@ -42,8 +40,6 @@ async def test_resolve_falls_back_to_current_window_component() -> None:
             return ""
         if command.startswith("dumpsys window"):
             return "mCurrentFocus=Window{abc u0 com.example.app/com.example.app.MainActivity}"
-        if command.startswith("dumpsys input |"):
-            return "SurfaceOrientation: 0"
         return ""
 
     device.shell.side_effect = shell
@@ -53,3 +49,19 @@ async def test_resolve_falls_back_to_current_window_component() -> None:
     assert context.package == "com.example.app"
     assert context.activity == "com.example.app.MainActivity"
     assert context.top_resumed_activity is None
+
+
+@pytest.mark.parametrize(
+    ("size", "orientation"), [("1280x2856", "PORTRAIT"), ("2856x1280", "LANDSCAPE")]
+)
+async def test_resolve_reads_orientation_and_anr_dialog(size: str, orientation: str) -> None:
+    device = MagicMock()
+    device.shell.return_value = (
+        f"    init=1280x2856 480dpi mMinSizeOfResizeableTaskDp=220 cur={size} app={size}\n"
+        "  mCurrentFocus=Window{abc u0 Application Not Responding: com.example.app}\n"
+    )
+
+    context = await ContextResolver().resolve(device)
+
+    assert context.orientation == orientation
+    assert context.system_dialogs == ["anr"]

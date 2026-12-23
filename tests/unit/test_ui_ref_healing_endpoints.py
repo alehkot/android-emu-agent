@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from android_emu_agent.actions.executor import ActionExecutor
 from android_emu_agent.daemon.diagnostics import RequestDiagnostics
 from android_emu_agent.ui.ref_resolver import RefResolver
+from tests.conftest import screen
 
 
 @dataclass
@@ -141,58 +142,28 @@ def _client_with_core(tmp_path: Path, device: MagicMock, generation: int = 2) ->
         yield client, ref_resolver, wait_engine
 
 
-def test_action_tap_rebinds_stale_ref_without_forcing_coordinate_fallback(tmp_path: Path) -> None:
-    """Stale ref taps should use healed semantics before falling back to raw coordinates."""
+SETTINGS_ROW = {"label": "Settings", "class": "android.widget.LinearLayout"}
+
+
+def test_action_tap_rebinds_stale_ref_and_names_what_it_pressed(tmp_path: Path) -> None:
+    """A stale ref should press the same element of the latest snapshot, and say which one."""
+    moved = {**SETTINGS_ROW, "ref": "^a7", "bounds": [100, 100, 220, 220]}
     device = MagicMock()
+    device.dump_hierarchy.return_value = screen(moved)
 
     with _client_with_core(tmp_path, device) as (client, ref_resolver, _wait_engine):
         ref_resolver.store_refs(
-            "s-abc123",
-            generation=1,
-            elements=[
-                {
-                    "ref": "^a1",
-                    "label": "Settings",
-                    "class": "android.widget.LinearLayout",
-                    "bounds": [0, 0, 40, 40],
-                    "index": 0,
-                    "ancestry_path": "hierarchy/android.widget.FrameLayout/android.widget.LinearLayout",
-                    "element_hash": "settings-row",
-                    "selector_chain": [
-                        {"kind": "label", "value": "Settings"},
-                        {"kind": "class_name", "value": "android.widget.LinearLayout"},
-                    ],
-                }
-            ],
+            "s-abc123", 1, [{**SETTINGS_ROW, "ref": "^a1", "bounds": [0, 0, 40, 40]}]
         )
-        ref_resolver.store_refs(
-            "s-abc123",
-            generation=2,
-            elements=[
-                {
-                    "ref": "^a7",
-                    "label": "Settings",
-                    "class": "android.widget.LinearLayout",
-                    "bounds": [100, 100, 220, 220],
-                    "index": 0,
-                    "ancestry_path": "hierarchy/android.widget.FrameLayout/android.widget.LinearLayout",
-                    "element_hash": "settings-row",
-                    "selector_chain": [
-                        {"kind": "label", "value": "Settings"},
-                        {"kind": "class_name", "value": "android.widget.LinearLayout"},
-                    ],
-                }
-            ],
-        )
+        ref_resolver.store_refs("s-abc123", 2, [moved])
 
         resp = client.post("/actions/tap", json={"session_id": "s-abc123", "ref": "^a1"})
 
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "done"
-    assert "warning" in data
-    device.click.assert_not_called()
-    device.return_value.click.assert_called_once()
+    assert '^a7 ("Settings")' in data["warning"]
+    device.click.assert_called_once_with(160, 160)
 
 
 def test_action_tap_does_not_retarget_generation_qualified_ref(tmp_path: Path) -> None:
@@ -232,47 +203,23 @@ def test_action_tap_does_not_retarget_generation_qualified_ref(tmp_path: Path) -
     device.return_value.click.assert_not_called()
 
 
-def test_wait_exists_rebinds_stale_ref_before_building_selector(tmp_path: Path) -> None:
-    """Wait endpoints should heal stale refs instead of returning ERR_STALE_REF."""
+def test_wait_exists_rebinds_stale_ref_and_watches_its_id(tmp_path: Path) -> None:
+    """Wait endpoints should heal stale refs, and follow an element whose text may change."""
     device = MagicMock()
 
     with _client_with_core(tmp_path, device) as (client, ref_resolver, wait_engine):
         ref_resolver.store_refs(
-            "s-abc123",
-            generation=1,
-            elements=[
-                {
-                    "ref": "^a1",
-                    "label": "Settings",
-                    "class": "android.widget.LinearLayout",
-                    "bounds": [0, 0, 40, 40],
-                    "index": 0,
-                    "ancestry_path": "hierarchy/android.widget.FrameLayout/android.widget.LinearLayout",
-                    "element_hash": "settings-row",
-                    "selector_chain": [
-                        {"kind": "label", "value": "Settings"},
-                        {"kind": "class_name", "value": "android.widget.LinearLayout"},
-                    ],
-                }
-            ],
+            "s-abc123", 1, [{**SETTINGS_ROW, "ref": "^a1", "bounds": [0, 0, 40, 40]}]
         )
         ref_resolver.store_refs(
             "s-abc123",
-            generation=2,
-            elements=[
+            2,
+            [
                 {
+                    **SETTINGS_ROW,
                     "ref": "^a7",
                     "resource_id": "com.test:id/settings_row",
-                    "label": "Settings",
-                    "class": "android.widget.LinearLayout",
                     "bounds": [100, 100, 220, 220],
-                    "index": 0,
-                    "ancestry_path": "hierarchy/android.widget.FrameLayout/android.widget.LinearLayout",
-                    "element_hash": "settings-row",
-                    "selector_chain": [
-                        {"kind": "resource_id", "value": "com.test:id/settings_row"},
-                        {"kind": "label", "value": "Settings"},
-                    ],
                 }
             ],
         )
@@ -283,6 +230,9 @@ def test_wait_exists_rebinds_stale_ref_before_building_selector(tmp_path: Path) 
     data = resp.json()
     assert data["status"] == "done"
     assert "warning" in data
-    assert wait_engine.exists_calls == [
-        {"selector": {"resourceId": "com.test:id/settings_row"}, "timeout": None}
-    ]
+    [waited] = wait_engine.exists_calls
+    assert (waited["selector"].ref, waited["selector"].resource_id, waited["selector"].label) == (
+        "^a7",
+        "com.test:id/settings_row",
+        None,
+    )

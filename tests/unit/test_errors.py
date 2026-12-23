@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from android_emu_agent.errors import (
     AgentError,
-    blocked_input_error,
     device_offline_error,
     not_found_error,
     stale_ref_error,
@@ -59,13 +58,6 @@ class TestErrorConstructors:
 
         assert error.code == "ERR_NOT_FOUND"
         assert "^a5" in error.message
-
-    def test_blocked_input_error(self) -> None:
-        """Should create blocked input error."""
-        error = blocked_input_error("system dialog visible")
-
-        assert error.code == "ERR_BLOCKED_INPUT"
-        assert "system dialog" in error.message
 
     def test_adb_command_error_names_the_first_line_of_the_reason(self) -> None:
         """Text output shows only the message, so it must say why adb failed."""

@@ -264,7 +264,38 @@ def test_compound_and_fallback_preserve_boundary_quotes() -> None:
     ]
 
 
-@pytest.mark.parametrize("target", ['text:""', "text:''", "text:", 'text:"unclosed'])
-def test_empty_or_unclosed_selector_remains_invalid(target: str) -> None:
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("text:Don't allow", {"text": "Don't allow"}),
+        ("text:Time 10:30", {"text": "Time 10:30"}),
+        ('desc:5" screen', {"description": '5" screen'}),
+        ("text:Don't allow enabled:true", {"text": "Don't allow", "enabled": True}),
+        ('enabled:true text:"Order id: 5"', {"text": "Order id: 5", "enabled": True}),
+    ],
+)
+def test_label_whose_quotes_were_removed_by_the_shell(
+    target: str, expected: dict[str, object]
+) -> None:
+    assert parse_selector(target).to_u2_kwargs() == expected
+
+
+def test_apostrophe_does_not_hide_a_fallback() -> None:
+    result = parse_selector("text:Don't allow || text:Deny")
+    assert isinstance(result, FallbackSelector)
+    assert [option.to_u2_kwargs() for option in result.options] == [
+        {"text": "Don't allow"},
+        {"text": "Deny"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        *('text:""', "text:''", "text:", 'text:"unclosed'),
+        *("text:Order id: 5", "text:Save enabled: true", "id:com.x:id/a enabled", "^g1a1 x"),
+    ],
+)
+def test_empty_unclosed_or_ambiguous_selector_is_invalid(target: str) -> None:
     with pytest.raises(AgentError):
         parse_selector(target)

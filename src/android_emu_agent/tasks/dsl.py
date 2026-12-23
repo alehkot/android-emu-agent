@@ -9,7 +9,6 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from android_emu_agent.actions.selector import _split_fallbacks
 from android_emu_agent.errors import AgentError
 
 SCRIPT_SUFFIXES = {".aea", ".aea-task", ".aea-replay"}
@@ -65,6 +64,37 @@ def _selector_token_value(token: _Token) -> str:
         if quote in value:
             return token.value
     return f"{prefix}{quote}{value}{quote}"
+
+
+def _split_fallbacks(target: str) -> list[str]:
+    """Split a raw token at each || outside shell quotes."""
+    parts: list[str] = []
+    start = 0
+    in_single = False
+    in_double = False
+    escaped = False
+    index = 0
+    while index < len(target):
+        char = target[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if char == "\\":
+            escaped = True
+            index += 1
+            continue
+        if char == "'" and not in_double:
+            in_single = not in_single
+        elif char == '"' and not in_single:
+            in_double = not in_double
+        elif char == "|" and not in_single and not in_double and target[index : index + 2] == "||":
+            parts.append(target[start:index])
+            start = index + 2
+            index += 1
+        index += 1
+    parts.append(target[start:])
+    return parts
 
 
 def _tokenize(line: str) -> list[_Token]:

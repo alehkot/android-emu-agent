@@ -7,9 +7,31 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from lxml import etree
 
 if TYPE_CHECKING:
     pass
+
+
+def screen(*elements: dict[str, Any]) -> str:
+    """Build the hierarchy dump of a screen that shows these elements, given as ref payloads."""
+    root = etree.Element("hierarchy")
+    for element in elements:
+        left, top, right, bottom = element["bounds"]
+        etree.SubElement(
+            root,
+            "node",
+            {
+                "class": element["class"],
+                "resource-id": element.get("resource_id", ""),
+                "content-desc": element.get("content_desc", ""),
+                "text": element.get("text") or element.get("label", ""),
+                "hint": element.get("hint", ""),
+                "clickable": "true",
+                "bounds": f"[{left},{top}][{right},{bottom}]",
+            },
+        )
+    return etree.tostring(root, encoding="unicode")
 
 
 @pytest.fixture

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,10 +10,12 @@ import pytest
 from android_emu_agent.actions.executor import (
     ActionExecutor,
     ActionType,
+    CoordinateTarget,
     RetryPolicy,
     SwipeDirection,
 )
 from android_emu_agent.ui.ref_resolver import LocatorBundle
+from tests.conftest import screen
 
 
 class TestRetryPolicyDefaults:
@@ -218,76 +221,113 @@ class TestCalculateSwipeCoords:
         assert full_distance > small_distance
 
 
-class TestFrameworkFriendlyLookup:
-    """Tests for Compose/Litho-friendly element lookup heuristics."""
+BUTTON = {"class": "android.widget.Button", "bounds": [100, 200, 300, 400]}
+FIELD = {"class": "android.widget.EditText", "bounds": [48, 726, 1232, 918]}
 
-    @pytest.mark.asyncio
-    async def test_find_element_uses_proxy_label_for_generic_host_views(self) -> None:
-        """Proxy labels should be used before falling back to coordinates."""
-        executor = ActionExecutor()
-        device = MagicMock()
-        label_element = MagicMock()
-        label_element.count = 1
-        coordinate_element = MagicMock()
-        coordinate_element.count = 0
 
-        def _select(**kwargs: str) -> MagicMock:
-            if kwargs == {"description": "Settings"}:
-                return label_element
-            if kwargs == {"text": "Settings"}:
-                return label_element
-            return coordinate_element
+def _device(*elements: dict[str, Any], selector_matches: int = 0) -> MagicMock:
+    device = MagicMock()
+    device.dump_hierarchy.return_value = screen(*elements)
+    device.return_value.count = selector_matches
+    return device
 
-        device.side_effect = _select
 
-        locator = LocatorBundle(
-            ref="^a1",
-            generation=2,
-            resource_id=None,
-            content_desc=None,
-            text=None,
-            class_name="android.view.View",
-            bounds=[10, 10, 50, 50],
-            ancestry_hash="abc123",
-            index=0,
-            role="clickable",
-            state={"clickable": True},
-            label="Settings",
-        )
+def _ref(element: dict[str, Any]) -> LocatorBundle:
+    return LocatorBundle.from_dict({"ref": "^g1a1", **element}, generation=1)
 
-        element = await executor._find_element(device, locator)
 
-        assert element is label_element
-        device.assert_any_call(description="Settings")
+class TestRefLookup:
+    """A ref action finds its element on the screen as it is now, or does nothing."""
 
-    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("seen", "now", "point"),
+        [
+            pytest.param(
+                {**BUTTON, "text": "Save"},
+                [{**BUTTON, "text": "Edit"}, {**BUTTON, "text": "Save", "bounds": [0, 0, 80, 60]}],
+                (40, 30),
+                id="moved",
+            ),
+            pytest.param(
+                {**BUTTON, "resource_id": "app:id/row", "content_desc": "Bob"},
+                [
+                    {**BUTTON, "resource_id": "app:id/row", "content_desc": "Alice"},
+                    {
+                        **BUTTON,
+                        "resource_id": "app:id/row",
+                        "content_desc": "Bob",
+                        "bounds": [0, 0, 80, 60],
+                    },
+                ],
+                (40, 30),
+                id="row-with-a-shared-id",
+            ),
+            pytest.param(
+                {**BUTTON, "text": "Delete"},
+                [
+                    {**BUTTON, "text": "Delete", "bounds": [0, 0, 80, 60]},
+                    {**BUTTON, "text": "Delete"},
+                ],
+                (200, 300),
+                id="lookalikes-differ-in-place",
+            ),
+        ],
+    )
+    async def test_tap_presses_the_element_where_it_is_now(
+        self, seen: dict[str, Any], now: list[dict[str, Any]], point: tuple[int, int]
+    ) -> None:
+        device = _device(*now)
+
+        result = await ActionExecutor().execute(device, ActionType.TAP, _ref(seen))
+
+        assert result.success is True
+        device.click.assert_called_once_with(*point)
+
+    @pytest.mark.parametrize(
+        ("now", "code"),
+        [
+            pytest.param([], "ERR_NOT_FOUND", id="gone"),
+            pytest.param(
+                [{**BUTTON, "resource_id": "android:id/button1", "text": "Delete"}],
+                "ERR_NOT_FOUND",
+                id="other-dialog-with-the-same-id",
+            ),
+            pytest.param(
+                [
+                    {**BUTTON, "resource_id": "android:id/button1", "text": "OK", "bounds": bounds}
+                    for bounds in ([0, 0, 80, 60], [0, 60, 80, 120])
+                ],
+                "ERR_AMBIGUOUS_SELECTOR",
+                id="several-elsewhere",
+            ),
+        ],
+    )
+    async def test_tap_presses_nothing_without_a_sure_match(
+        self, now: list[dict[str, Any]], code: str
+    ) -> None:
+        # A selector for the id alone would match, as it did when this pressed "Delete".
+        device = _device(*now, selector_matches=1)
+        ok = _ref({**BUTTON, "resource_id": "android:id/button1", "text": "OK"})
+
+        result = await ActionExecutor().execute(device, ActionType.TAP, ok)
+
+        assert result.error is not None
+        assert result.error.code == code
+        device.click.assert_not_called()
+        device.return_value.click.assert_not_called()
+
     async def test_set_text_types_into_field_instead_of_its_borrowed_label(self) -> None:
-        """A Compose field's floating label is a TextView; set_text on it changes nothing."""
-        executor = ActionExecutor()
-        device = MagicMock()
+        """A Compose field's floating label is a TextView; typing into that changes nothing."""
+        device = _device({**FIELD, "hint": "Name"})
         label_view = MagicMock()
         label_view.count = 1
         no_match = MagicMock()
         no_match.count = 0
         device.side_effect = lambda **kwargs: label_view if kwargs == {"text": "Name"} else no_match
+        locator = _ref({**FIELD, "hint": "Name", "label": "Name"})
 
-        locator = LocatorBundle(
-            ref="^a3",
-            generation=2,
-            resource_id=None,
-            content_desc=None,
-            text=None,
-            class_name="android.widget.EditText",
-            bounds=[48, 726, 1232, 918],
-            ancestry_hash="abc123",
-            index=0,
-            role="textfield",
-            state={"editable": True},
-            label="Name",
-        )
-
-        await executor._set_text(device, locator, "Water")
-        await executor._clear(device, locator)
+        for action in (ActionType.SET_TEXT, ActionType.CLEAR):
+            assert (await ActionExecutor().execute(device, action, locator, text="Water")).success
 
         label_view.set_text.assert_not_called()
         label_view.clear_text.assert_not_called()
@@ -295,129 +335,41 @@ class TestFrameworkFriendlyLookup:
         device.send_keys.assert_called_once_with("Water", clear=True)
         device.clear_text.assert_called_once_with()
 
-    @pytest.mark.asyncio
-    async def test_find_element_prefers_exact_resource_id_before_label_fallback(self) -> None:
-        """Classic IDs and Compose test tags should still be the first lookup strategy."""
-        executor = ActionExecutor()
-        device = MagicMock()
-        resource_element = MagicMock()
-        resource_element.count = 1
-        label_element = MagicMock()
-        label_element.count = 1
-
-        def _select(**kwargs: str) -> MagicMock:
-            if kwargs == {"resourceId": "compose_login_button"}:
-                return resource_element
-            if kwargs == {"description": "Login"}:
-                return label_element
-            return label_element
-
-        device.side_effect = _select
-
-        locator = LocatorBundle(
-            ref="^a2",
-            generation=2,
-            resource_id="compose_login_button",
-            content_desc=None,
-            text=None,
-            class_name="android.view.View",
-            bounds=[10, 10, 50, 50],
-            ancestry_hash="abc123",
-            index=0,
-            role="clickable",
-            state={"clickable": True},
-            label="Login",
+    async def test_set_text_leaves_the_keyboard_alone_when_a_selector_finds_the_field(self) -> None:
+        device = _device(
+            {**FIELD, "resource_id": "app:id/name", "text": "Milk"}, selector_matches=1
         )
+        locator = _ref({**FIELD, "resource_id": "app:id/name", "text": ""})
 
-        element = await executor._find_element(device, locator)
-
-        assert element is resource_element
-        device.assert_called_with(resourceId="compose_login_button")
-
-    @pytest.mark.asyncio
-    async def test_find_element_continues_after_ambiguous_resource_id(self) -> None:
-        """A unique later identity signal should win over an ambiguous resource ID."""
-        executor = ActionExecutor()
-        device = MagicMock()
-        resource_element = MagicMock()
-        resource_element.count = 2
-        description_element = MagicMock()
-        description_element.count = 1
-
-        def _select(**kwargs: str) -> MagicMock:
-            if kwargs == {"resourceId": "com.example:id/row"}:
-                return resource_element
-            return description_element
-
-        device.side_effect = _select
-        locator = LocatorBundle(
-            ref="^g2a1",
-            generation=2,
-            resource_id="com.example:id/row",
-            content_desc="Second row",
-            text=None,
-            class_name="android.widget.Button",
-            bounds=[10, 50, 200, 100],
-            ancestry_hash="abc123",
-            index=1,
-        )
-
-        element = await executor._find_element(device, locator)
-
-        assert element is description_element
-        assert device.call_args_list[0].kwargs == {"resourceId": "com.example:id/row"}
-        assert device.call_args_list[1].kwargs == {"description": "Second row"}
-
-    @pytest.mark.asyncio
-    async def test_tap_uses_ref_bounds_instead_of_ambiguous_first_match(self) -> None:
-        """Ref actions should never mutate uiautomator2's arbitrary first match."""
-        executor = ActionExecutor()
-        device = MagicMock()
-        ambiguous_element = MagicMock()
-        ambiguous_element.count = 2
-        device.return_value = ambiguous_element
-        locator = LocatorBundle(
-            ref="^g2a2",
-            generation=2,
-            resource_id="com.example:id/row",
-            content_desc=None,
-            text=None,
-            class_name="android.widget.Button",
-            bounds=[100, 200, 300, 400],
-            ancestry_hash="abc123",
-            index=1,
-        )
-
-        result = await executor.execute(device, ActionType.TAP, locator)
+        result = await ActionExecutor().execute(device, ActionType.SET_TEXT, locator, text="Water")
 
         assert result.success is True
-        ambiguous_element.click.assert_not_called()
-        device.click.assert_called_once_with(200, 300)
+        device.assert_called_once_with(
+            className="android.widget.EditText", resourceId="app:id/name", text="Milk"
+        )
+        device.return_value.set_text.assert_called_once_with("Water")
+        device.send_keys.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_ambiguous_ref_without_usable_bounds_returns_error(self) -> None:
-        """Ambiguous ref lookup should fail when no deterministic bounds fallback exists."""
-        executor = ActionExecutor()
-        device = MagicMock()
-        ambiguous_element = MagicMock()
-        ambiguous_element.count = 2
-        device.return_value = ambiguous_element
-        locator = LocatorBundle(
-            ref="^g2a3",
-            generation=2,
-            resource_id="com.example:id/row",
-            content_desc=None,
-            text=None,
-            class_name="android.widget.Button",
-            bounds=[0, 0, 0, 0],
-            ancestry_hash="abc123",
-            index=1,
+    @pytest.mark.parametrize("action", [ActionType.SET_TEXT, ActionType.CLEAR])
+    async def test_typing_into_a_button_does_not_press_it(self, action: ActionType) -> None:
+        """uiautomator2 taps an element before it types."""
+        device = _device({**BUTTON, "text": "Pay"}, selector_matches=1)
+
+        result = await ActionExecutor().execute(
+            device, action, _ref({**BUTTON, "text": "Pay"}), text="x"
         )
 
-        result = await executor.execute(device, ActionType.TAP, locator)
-
-        assert result.success is False
         assert result.error is not None
-        assert result.error.code == "ERR_AMBIGUOUS_SELECTOR"
-        ambiguous_element.click.assert_not_called()
-        device.click.assert_not_called()
+        assert result.error.code == "ERR_NOT_EDITABLE"
+        assert device.mock_calls == []
+
+    async def test_typing_at_a_point_restores_the_phone_keyboard(self) -> None:
+        """uiautomator2 types with its own keyboard and leaves that one selected."""
+        device = _device()
+        device.current_ime.side_effect = ["latin/.LatinIME", "adb/.AdbKeyboard"]
+        device.send_keys.side_effect = RuntimeError("typing failed")
+
+        with pytest.raises(RuntimeError, match="typing failed"):
+            CoordinateTarget(device, 10, 20).set_text("Water")
+
+        device.shell.assert_called_once_with(["ime", "set", "latin/.LatinIME"])

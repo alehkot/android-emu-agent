@@ -137,9 +137,9 @@ def test_snapshot_endpoint_errors_exit_nonzero(monkeypatch, mode, format_, failu
 
 
 @pytest.mark.parametrize("mode", ["compact", "full", "raw"])
-@pytest.mark.parametrize("format_", ["json", "text"])
+@pytest.mark.parametrize("flags", [["--format", "json"], ["--json"], ["--format", "text"]])
 @pytest.mark.parametrize("empty", [False, True], ids=["elements", "empty"])
-def test_snapshot_success_output_is_unchanged(monkeypatch, mode, format_, empty):
+def test_snapshot_success_output_is_unchanged(monkeypatch, mode, flags, empty):
     payload = {
         "session_id": "s-test",
         "generation": 3,
@@ -156,7 +156,7 @@ def test_snapshot_success_output_is_unchanged(monkeypatch, mode, format_, empty)
         return httpx.Response(200, json=payload)
 
     transports = _transport(monkeypatch, respond)
-    args = ["ui", "snapshot", "s-test", "--format", format_]
+    args = ["ui", "snapshot", "s-test", *flags]
     if mode != "compact":
         args.append("--" + mode)
     result = CliRunner().invoke(app, args)
@@ -164,10 +164,54 @@ def test_snapshot_success_output_is_unchanged(monkeypatch, mode, format_, empty)
     transports[0].close.assert_called_once()
     if mode == "raw":
         assert result.stdout == xml + "\n"
-    elif format_ == "json":
+    elif "text" not in flags:
         assert json.loads(result.stdout) == payload
     else:
         expected = f"session=s-test generation=3 elements={len(payload['elements'])}\n"
         if not empty:
             expected += "^g3a1 button 'Continue' id=- bounds=[0, 0, 10, 10]\n"
         assert result.stdout == expected
+
+
+def test_text_snapshot_shows_the_app_dialogs_keyboard_and_state(monkeypatch):
+    """The short format has to answer what the agent checks after each action."""
+    element = {"role": "switch", "resource_id": None, "bounds": [0, 0, 9, 9]}
+    field = {"label": "Email", "role": "textfield", "bounds": [0, 9, 9, 18]}
+    payload = {
+        "session_id": "s-test",
+        "generation": 3,
+        "context": {
+            "package": "com.example",
+            "activity": ".Main",
+            "ime_visible": True,
+            "system_dialogs": ["runtime_permission"],
+        },
+        "elements": [
+            {**element, "ref": "^g3a1", "label": "Wi-Fi", "state": {"enabled": True}},
+            {
+                **element,
+                "ref": "^g3a2",
+                "label": "NFC\npayments",
+                "state": {"checked": True, "enabled": False},
+            },
+            {**field, "ref": "^g3a3", "text": "Email", "state": {"editable": True}},
+            {
+                **field,
+                "ref": "^g3a4",
+                "text": "a@b.c",
+                "state": {"editable": True, "focused": True},
+            },
+        ],
+    }
+    _transport(monkeypatch, lambda _: httpx.Response(200, json=payload))
+
+    result = CliRunner().invoke(app, ["ui", "snapshot", "s-test", "--format", "text"])
+
+    assert result.stdout.splitlines() == [
+        "session=s-test generation=3 elements=4 app=com.example/.Main"
+        " dialogs=runtime_permission keyboard=visible",
+        "^g3a1 switch 'Wi-Fi' id=- bounds=[0, 0, 9, 9]",
+        "^g3a2 switch 'NFC\\npayments' id=- bounds=[0, 0, 9, 9] checked disabled",
+        "^g3a3 textfield 'Email' id=- bounds=[0, 9, 9, 18]",
+        "^g3a4 textfield 'Email' id=- bounds=[0, 9, 9, 18] text='a@b.c' focused",
+    ]

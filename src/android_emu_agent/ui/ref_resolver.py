@@ -4,28 +4,22 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from android_emu_agent.ui.refs import ref_generation
+from android_emu_agent.ui.snapshotter import is_text_field
+
+if TYPE_CHECKING:
+    from android_emu_agent.ui.snapshotter import ElementNode
 
 logger = structlog.get_logger()
-
-IDENTITY_SELECTOR_KINDS = {
-    "resource_id",
-    "normalized_resource_id",
-    "content_desc",
-    "text",
-    "label",
-    "element_hash",
-    "ancestry_path",
-}
 
 
 @dataclass
 class LocatorBundle:
-    """Bundle of locator strategies for an element."""
+    """What a snapshot showed of an element, used to find that element again."""
 
     ref: str
     generation: int
@@ -39,9 +33,52 @@ class LocatorBundle:
     role: str = "element"
     state: dict[str, bool] = field(default_factory=dict)
     label: str | None = None
+    hint: str | None = None  # What a text field asks for, whatever has been typed into it
     ancestry_path: str = ""  # Path from root like "FrameLayout/LinearLayout/Button"
-    element_hash: str = ""  # Stable hash for identification
-    selector_chain: list[dict[str, str]] = field(default_factory=list)
+
+    @property
+    def editable(self) -> bool:
+        """Return whether the element accepts typed text."""
+        return self.state.get("editable", False) or is_text_field(self.class_name)
+
+    def matches(self, other: LocatorBundle | ElementNode) -> bool:
+        """Return whether another element still looks like the one the agent saw.
+
+        Every name the snapshot showed has to agree. One in common is not enough: every dialog
+        has an android:id/button1, and list rows share a row id. An element without a name
+        has only its place to go by.
+        """
+        text = RefResolver.normalize_text
+        if self.class_name != other.class_name:
+            return False
+        if self.resource_id and not RefResolver.same_resource_id(
+            self.resource_id, other.resource_id or ""
+        ):
+            return False
+        if self.content_desc and text(self.content_desc) != text(other.content_desc):
+            return False
+        named = bool(self.resource_id or self.content_desc)
+
+        if self.editable:
+            # Its text is a value, which typing changes. The hint says which field it is.
+            if self.hint and other.hint:
+                return text(self.hint) == text(other.hint)
+            return named or self._has_place_of(other)
+
+        for mine, theirs in ((self.text, other.text), (self.label, other.label)):
+            if mine and text(mine) != text(theirs):
+                return False
+        return named or bool(self.text or self.label) or self._has_place_of(other)
+
+    def _has_place_of(self, other: LocatorBundle | ElementNode) -> bool:
+        """Compare places. Typing resizes a field, and scrolling the list under a toolbar."""
+        if self.ancestry_path != other.ancestry_path:
+            return False
+        if not (self.editable or self.state.get("scrollable", False)):
+            return self.bounds == other.bounds
+        left, top, right, bottom = other.bounds
+        x, y = (self.bounds[0] + self.bounds[2]) / 2, (self.bounds[1] + self.bounds[3]) / 2
+        return left <= x <= right and top <= y <= bottom
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dict for storage."""
@@ -58,9 +95,8 @@ class LocatorBundle:
             "role": self.role,
             "state": self.state,
             "label": self.label,
+            "hint": self.hint,
             "ancestry_path": self.ancestry_path,
-            "element_hash": self.element_hash,
-            "selector_chain": self.selector_chain,
         }
 
     @classmethod
@@ -80,14 +116,11 @@ class LocatorBundle:
             role=payload.get("role", "element"),
             state=dict(payload.get("state", {})),
             label=payload.get("label"),
+            hint=payload.get("hint"),
             ancestry_path=payload.get("ancestry_path", ""),
-            element_hash=payload.get("element_hash", ""),
-            selector_chain=list(payload.get("selector_chain") or []),
         )
         if not bundle.ancestry_hash:
             bundle.ancestry_hash = RefResolver.compute_ancestry_hash(bundle)
-        if not bundle.selector_chain:
-            bundle.selector_chain = RefResolver.build_selector_chain(bundle)
         return bundle
 
 
@@ -115,7 +148,6 @@ class RefResolver:
                     **elem,
                     "generation": generation,
                     "ancestry_hash": elem.get("ancestry_hash"),
-                    "selector_chain": elem.get("selector_chain"),
                 },
                 generation=generation,
             )
@@ -215,34 +247,6 @@ class RefResolver:
         return hashlib.md5(key.encode()).hexdigest()[:8]
 
     @staticmethod
-    def build_selector_chain(locator: LocatorBundle) -> list[dict[str, str]]:
-        """Build a narrow selector chain for stale-ref rebinding."""
-        chain: list[dict[str, str]] = []
-        if locator.resource_id:
-            chain.append({"kind": "resource_id", "value": locator.resource_id})
-            normalized_id = RefResolver.normalize_resource_id(locator.resource_id)
-            if normalized_id and normalized_id != locator.resource_id:
-                chain.append({"kind": "normalized_resource_id", "value": normalized_id})
-        if locator.content_desc:
-            chain.append({"kind": "content_desc", "value": locator.content_desc})
-        if locator.text:
-            chain.append({"kind": "text", "value": locator.text})
-        if locator.label and locator.label not in {locator.text, locator.content_desc}:
-            chain.append({"kind": "label", "value": locator.label})
-        if locator.role:
-            chain.append({"kind": "role", "value": locator.role})
-        signature = RefResolver.state_signature(locator.state)
-        if signature:
-            chain.append({"kind": "state_signature", "value": signature})
-        if locator.element_hash:
-            chain.append({"kind": "element_hash", "value": locator.element_hash})
-        if locator.ancestry_path:
-            chain.append({"kind": "ancestry_path", "value": locator.ancestry_path})
-        chain.append({"kind": "class_name", "value": locator.class_name})
-        chain.append({"kind": "class_index", "value": f"{locator.class_name}#{locator.index}"})
-        return chain
-
-    @staticmethod
     def normalize_resource_id(resource_id: str | None) -> str:
         """Normalize classic view IDs and Compose test tags."""
         if not resource_id:
@@ -250,6 +254,13 @@ class RefResolver:
         if ":id/" in resource_id:
             return resource_id.split(":id/", 1)[1]
         return resource_id
+
+    @staticmethod
+    def same_resource_id(mine: str, theirs: str) -> bool:
+        """Compare ids, letting a Compose test tag match with or without a package prefix."""
+        normalize = RefResolver.normalize_resource_id
+        one_is_bare = (":id/" in mine) != (":id/" in theirs)
+        return mine == theirs or (one_is_bare and normalize(mine) == normalize(theirs))
 
     @staticmethod
     def normalize_text(value: str | None) -> str:
@@ -272,130 +283,9 @@ class RefResolver:
         locator: LocatorBundle,
         candidates: list[LocatorBundle],
     ) -> LocatorBundle | None:
-        """Resolve a stale locator against a newer generation."""
-        if not candidates:
-            return None
-
-        filtered = candidates
-        identity_narrowed = False
-        for step in locator.selector_chain or self.build_selector_chain(locator):
-            if step.get("kind") not in IDENTITY_SELECTOR_KINDS:
-                continue
-            matches = [candidate for candidate in filtered if self._matches_step(candidate, step)]
-            if len(matches) == 1:
-                return matches[0]
-            if matches:
-                filtered = matches
-                identity_narrowed = True
-
-        if identity_narrowed and len(filtered) == 1:
-            return filtered[0]
-
-        identity_candidates = [
-            candidate for candidate in candidates if self._has_identity_match(locator, candidate)
-        ]
-        ranked = sorted(
-            (
-                (self._score_candidate(locator, candidate), candidate)
-                for candidate in identity_candidates
-            ),
-            key=lambda item: item[0],
-            reverse=True,
-        )
-        if not ranked or ranked[0][0] < 35:
-            return None
-        if len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
-            return None
-        return ranked[0][1]
-
-    def _has_identity_match(self, locator: LocatorBundle, candidate: LocatorBundle) -> bool:
-        """Return whether a candidate shares a stable identity signal."""
-        return any(
-            (
-                bool(locator.resource_id)
-                and self.normalize_resource_id(locator.resource_id)
-                == self.normalize_resource_id(candidate.resource_id),
-                bool(self.normalize_text(locator.content_desc))
-                and self.normalize_text(locator.content_desc)
-                == self.normalize_text(candidate.content_desc),
-                bool(self.normalize_text(locator.text))
-                and self.normalize_text(locator.text) == self.normalize_text(candidate.text),
-                bool(self.normalize_text(locator.label))
-                and self.normalize_text(locator.label) == self.normalize_text(candidate.label),
-                bool(locator.element_hash) and locator.element_hash == candidate.element_hash,
-                bool(locator.ancestry_path) and locator.ancestry_path == candidate.ancestry_path,
-            )
-        )
-
-    def _matches_step(self, candidate: LocatorBundle, step: dict[str, str]) -> bool:
-        """Check whether a candidate satisfies a selector-chain step."""
-        kind = step.get("kind")
-        value = step.get("value")
-        if not kind or value is None:
-            return False
-        if kind == "resource_id":
-            return candidate.resource_id == value
-        if kind == "normalized_resource_id":
-            return self.normalize_resource_id(candidate.resource_id) == value
-        if kind == "content_desc":
-            return self.normalize_text(candidate.content_desc) == self.normalize_text(value)
-        if kind == "text":
-            return self.normalize_text(candidate.text) == self.normalize_text(value)
-        if kind == "label":
-            return self.normalize_text(candidate.label) == self.normalize_text(value)
-        if kind == "role":
-            return candidate.role == value
-        if kind == "state_signature":
-            return self.state_signature(candidate.state) == value
-        if kind == "element_hash":
-            return candidate.element_hash == value
-        if kind == "ancestry_path":
-            return candidate.ancestry_path == value
-        if kind == "class_name":
-            return candidate.class_name == value
-        if kind == "class_index":
-            return f"{candidate.class_name}#{candidate.index}" == value
-        return False
-
-    def _score_candidate(self, locator: LocatorBundle, candidate: LocatorBundle) -> int:
-        """Score a candidate when the selector chain is not uniquely identifying."""
-        score = 0
-        if locator.resource_id and self.normalize_resource_id(
-            locator.resource_id
-        ) == self.normalize_resource_id(candidate.resource_id):
-            score += 80
-        if self.normalize_text(locator.content_desc) and self.normalize_text(
-            locator.content_desc
-        ) == self.normalize_text(candidate.content_desc):
-            score += 50
-        if self.normalize_text(locator.text) and self.normalize_text(
-            locator.text
-        ) == self.normalize_text(candidate.text):
-            score += 40
-        if self.normalize_text(locator.label) and self.normalize_text(
-            locator.label
-        ) == self.normalize_text(candidate.label):
-            score += 30
-        if locator.role == candidate.role:
-            score += 20
-        if self.state_signature(locator.state) and self.state_signature(
-            locator.state
-        ) == self.state_signature(candidate.state):
-            score += 15
-        if locator.element_hash and locator.element_hash == candidate.element_hash:
-            score += 25
-        if locator.ancestry_path and locator.ancestry_path == candidate.ancestry_path:
-            score += 20
-        if locator.class_name == candidate.class_name:
-            score += 10
-
-        old_center_x = (locator.bounds[0] + locator.bounds[2]) // 2
-        old_center_y = (locator.bounds[1] + locator.bounds[3]) // 2
-        new_center_x = (candidate.bounds[0] + candidate.bounds[2]) // 2
-        new_center_y = (candidate.bounds[1] + candidate.bounds[3]) // 2
-        distance = abs(old_center_x - new_center_x) + abs(old_center_y - new_center_y)
-        score += max(0, 15 - min(distance // 50, 15))
-        return score
+        """Return the element a stale ref points to, unless none or several look like it."""
+        matches = [candidate for candidate in candidates if locator.matches(candidate)]
+        return matches[0] if len(matches) == 1 else None
 
     def _cleanup_old_generations(self, session_id: str, current: int) -> None:
         """Remove generations older than current - 2."""

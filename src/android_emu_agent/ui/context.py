@@ -101,15 +101,16 @@ class ContextResolver:
         """Get window focus and orientation info."""
 
         def _run() -> str:
-            focus = device.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
-            orientation = device.shell("dumpsys input | grep -E 'SurfaceOrientation'")
-            return f"{focus}\n{orientation}"
+            # "cur=2856x1280" is the size of the display as it is rotated now.
+            return cast(
+                str, device.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp| cur='")
+            )
 
         output = await run_device_io(device, _run)
         if not output.strip():
             logger.warning(
                 "window_info_empty",
-                hint="grep returned no match for mCurrentFocus/mFocusedApp/SurfaceOrientation — field name may have changed in this Android version",
+                hint="grep returned no match for mCurrentFocus/mFocusedApp/cur — field name may have changed in this Android version",
             )
         result: dict[str, str | bool] = {"focused": True}
 
@@ -124,13 +125,9 @@ class ContextResolver:
             result["activity"] = activity
             result["component"] = full
 
-        orientation = "PORTRAIT"
-        orientation_match = re.search(r"SurfaceOrientation:\s*(\d)", output)
-        if orientation_match:
-            value = orientation_match.group(1)
-            if value in {"1", "3"}:
-                orientation = "LANDSCAPE"
-        result["orientation"] = orientation
+        size = re.search(r" cur=(\d+)x(\d+)", output)
+        landscape = size is not None and int(size[1]) > int(size[2])
+        result["orientation"] = "LANDSCAPE" if landscape else "PORTRAIT"
 
         return result
 
@@ -168,6 +165,10 @@ class ContextResolver:
             dialogs.append("chooser")
         if "ResolverActivity" in top_window:
             dialogs.append("app_chooser")
+        if "Application Not Responding" in top_window:
+            dialogs.append("anr")
+        if "Application Error" in top_window:
+            dialogs.append("crash")
 
         return dialogs
 

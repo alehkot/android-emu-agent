@@ -18,6 +18,7 @@ from android_emu_agent.actions.wait import WaitEngine
 from android_emu_agent.device.io import shutdown_device_io
 from android_emu_agent.tasks import TaskCall, TaskManager
 from android_emu_agent.ui.ref_resolver import RefResolver
+from tests.conftest import screen
 
 
 @dataclass
@@ -455,31 +456,62 @@ def test_task_script_wait_selector_executes(
     device.assert_called_once_with(**kwargs)
 
 
+PAY_BUTTON = {
+    "ref": "^g1a1",
+    "resource_id": "com.example:id/payment",
+    "class": "android.widget.Button",
+    "text": "Pay (5)",
+    "bounds": [0, 0, 90, 90],
+}
+
+
 @pytest.mark.parametrize("scope", ["wait", "verify", "expect"])
 @pytest.mark.parametrize("operation", ["exists", "gone"])
 def test_task_script_wait_snapshot_ref_still_resolves(scope: str, operation: str) -> None:
     from android_emu_agent.daemon import server
-    from android_emu_agent.ui.ref_resolver import LocatorBundle
 
     device = MagicMock()
-    device.return_value.exists.return_value = operation == "exists"
-    locator = LocatorBundle.from_dict(
-        {"ref": "^g1a1", "generation": 1, "resource_id": "com.example:id/payment"}
-    )
+    device.dump_hierarchy.return_value = screen(*([PAY_BUTTON] if operation == "exists" else []))
     prefix = "" if scope == "wait" else "home\n"
     script = f"{prefix}{scope} {operation} ^g1a1 timeout_ms=100"
-    resolver = AsyncMock(return_value=(locator, None))
 
-    with patch.object(server, "_resolve_ref_target", resolver), _client_with_core(device) as client:
+    with _client_with_core(device) as client:
+        server.app.state.core.ref_resolver.store_refs("s-abc123", 1, [PAY_BUTTON])
         response = client.post(
             "/tasks/script/run", json={"session_id": "s-abc123", "script": script}
         )
 
     assert response.status_code == 200
     assert response.json()["passed"] is True
-    resolver.assert_awaited_once()
-    assert resolver.call_args.args[1:] == ("s-abc123", "^g1a1", 1)
-    device.assert_called_once_with(resourceId="com.example:id/payment")
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "now", "gone"),
+    [
+        pytest.param([PAY_BUTTON], {**PAY_BUTTON, "text": "Pay (4)"}, False, id="countdown"),
+        pytest.param(
+            [{**PAY_BUTTON, "text": "Alice"}, {**PAY_BUTTON, "ref": "^g1a2", "text": "Bob"}],
+            {**PAY_BUTTON, "text": "Bob"},
+            True,
+            id="row-with-a-shared-id",
+        ),
+    ],
+)
+def test_wait_gone_on_a_ref_tells_the_element_from_its_text(
+    snapshot: list[dict[str, Any]], now: dict[str, Any], gone: bool
+) -> None:
+    from android_emu_agent.daemon import server
+
+    device = MagicMock()
+    device.dump_hierarchy.return_value = screen(now)
+
+    with _client_with_core(device) as client:
+        server.app.state.core.ref_resolver.store_refs("s-abc123", 1, snapshot)
+        response = client.post(
+            "/wait/gone", json={"session_id": "s-abc123", "ref": "^g1a1", "timeout_ms": 50}
+        )
+
+    assert (response.json()["status"] == "done") is gone
 
 
 @pytest.mark.parametrize("scope", ["wait", "verify", "expect"])

@@ -2,7 +2,89 @@
 
 from __future__ import annotations
 
-from android_emu_agent.ui.ref_resolver import RefResolver
+from typing import Any
+
+import pytest
+
+from android_emu_agent.ui.ref_resolver import LocatorBundle, RefResolver
+
+FIELD = "android.widget.EditText"
+LIST = "android.view.View"
+
+
+@pytest.mark.parametrize(
+    ("seen", "now", "same"),
+    [
+        pytest.param({"text": "OK"}, {"text": "OK", "bounds": [0, 500, 90, 590]}, True, id="moved"),
+        pytest.param(
+            {"resource_id": "android:id/button1", "text": "OK"},
+            {"resource_id": "android:id/button1", "text": "Delete"},
+            False,
+            id="other-dialog-in-the-same-place",
+        ),
+        pytest.param(
+            {"resource_id": "app:id/row", "label": "Alice"},
+            {"resource_id": "app:id/row", "label": "Bob"},
+            False,
+            id="other-row-in-the-same-place",
+        ),
+        pytest.param(
+            {"resource_id": "one:id/ok"}, {"resource_id": "two:id/ok"}, False, id="other-app"
+        ),
+        pytest.param({}, {}, True, id="nameless-in-place"),
+        pytest.param({}, {"bounds": [0, 1, 90, 91]}, False, id="nameless-moved"),
+        pytest.param(
+            {"class": LIST, "state": {"scrollable": True}},
+            {"class": LIST, "bounds": [0, 0, 90, 200]},
+            True,
+            id="nameless-list-grew",
+        ),
+        pytest.param(
+            {"class": FIELD, "text": "", "hint": "Email"},
+            {"class": FIELD, "text": "a@b.c", "hint": "Email", "bounds": [0, 9, 90, 200]},
+            True,
+            id="field-was-typed-into",
+        ),
+        pytest.param(
+            {"class": FIELD, "hint": "Email"},
+            {"class": FIELD, "hint": "Password"},
+            False,
+            id="other-field-in-the-same-place",
+        ),
+        pytest.param(
+            {"class": FIELD, "text": ""},
+            {"class": FIELD, "text": "a", "bounds": [0, 0, 70, 90]},
+            True,
+            id="nameless-field-was-typed-into",
+        ),
+        pytest.param(
+            {"class": FIELD}, {"class": FIELD, "bounds": [0, 90, 90, 180]}, False, id="other-field"
+        ),
+    ],
+)
+def test_ref_matches_only_the_element_the_agent_saw(
+    seen: dict[str, Any], now: dict[str, Any], same: bool
+) -> None:
+    """An action on a ref presses whatever this accepts, so every name shown has to agree."""
+    common = {"ref": "^g1a1", "class": "android.widget.Button", "bounds": [0, 0, 90, 90]}
+    locator = LocatorBundle.from_dict({**common, **seen}, generation=1)
+
+    assert locator.matches(LocatorBundle.from_dict({**common, **now}, generation=2)) is same
+
+
+def test_stale_ref_is_not_rebound_to_one_of_several_lookalikes() -> None:
+    """A "Delete" button per row looks the same in every row."""
+    delete = {"class": "android.widget.Button", "text": "Delete"}
+    resolver = RefResolver()
+    rows = [[0, 0, 90, 90], [0, 90, 90, 180]]
+    resolver.store_refs("s-1", 1, [{**delete, "ref": "^g1a1", "bounds": rows[0]}])
+    resolver.store_refs(
+        "s-1", 2, [{**delete, "ref": f"^g2a{i}", "bounds": row} for i, row in enumerate(rows)]
+    )
+    stale, _ = resolver.resolve_ref("s-1", "^g1a1", current_generation=2)
+
+    assert stale is not None
+    assert resolver.rebind_locator("s-1", stale, current_generation=2) is None
 
 
 class TestRefResolver:
@@ -120,8 +202,8 @@ class TestRefResolver:
         bundle, _ = resolver.resolve_ref("s-1", "^a1", current_generation=1)
         assert bundle is None
 
-    def test_rebind_locator_uses_selector_chain_against_latest_generation(self) -> None:
-        """Should rebind stale refs to a newer generation using stored selector chains."""
+    def test_rebind_locator_finds_a_moved_element_in_latest_generation(self) -> None:
+        """Should rebind stale refs to the element with the same names, wherever it is now."""
         resolver = RefResolver()
 
         resolver.store_refs(
@@ -135,11 +217,6 @@ class TestRefResolver:
                     "bounds": [0, 100, 100, 160],
                     "index": 0,
                     "ancestry_path": "hierarchy/android.widget.FrameLayout/android.widget.LinearLayout",
-                    "element_hash": "same-row",
-                    "selector_chain": [
-                        {"kind": "label", "value": "Settings"},
-                        {"kind": "class_name", "value": "android.widget.LinearLayout"},
-                    ],
                 }
             ],
         )
@@ -155,11 +232,6 @@ class TestRefResolver:
                     "bounds": [0, 300, 100, 360],
                     "index": 0,
                     "ancestry_path": "hierarchy/android.widget.FrameLayout/android.widget.LinearLayout",
-                    "element_hash": "same-row",
-                    "selector_chain": [
-                        {"kind": "resource_id", "value": "com.test:id/settings_row"},
-                        {"kind": "label", "value": "Settings"},
-                    ],
                 }
             ],
         )
@@ -268,52 +340,20 @@ class TestLocatorBundle:
         assert result["resource_id"] == "com.test:id/btn"
         assert result["bounds"] == [100, 200, 300, 250]
 
-    def test_locator_bundle_has_ancestry_path(self) -> None:
-        """Should have ancestry_path and element_hash fields with defaults."""
-        resolver = RefResolver()
-
-        elements = [
+    def test_bundle_survives_storage(self) -> None:
+        """A ref resolved from the database has to match the same element as one from memory."""
+        bundle = LocatorBundle.from_dict(
             {
-                "ref": "^a1",
-                "resource_id": "com.test:id/btn",
-                "class": "Button",
+                "ref": "^g1a1",
+                "resource_id": "com.test:id/email",
+                "class": FIELD,
                 "bounds": [100, 200, 300, 250],
+                "label": "Email",
+                "hint": "Email",
+                "state": {"editable": True},
+                "ancestry_path": "hierarchy/android.widget.EditText",
             },
-        ]
+            generation=1,
+        )
 
-        resolver.store_refs("s-1", generation=1, elements=elements)
-        bundle, _ = resolver.resolve_ref("s-1", "^a1", current_generation=1)
-
-        assert bundle is not None
-        # New fields should exist with default empty string values
-        assert hasattr(bundle, "ancestry_path")
-        assert hasattr(bundle, "element_hash")
-        assert bundle.ancestry_path == ""
-        assert bundle.element_hash == ""
-
-    def test_to_dict_includes_new_fields(self) -> None:
-        """Should include ancestry_path and element_hash in to_dict output."""
-        resolver = RefResolver()
-
-        elements = [
-            {
-                "ref": "^a1",
-                "resource_id": "com.test:id/btn",
-                "content_desc": "Submit button",
-                "text": "Submit",
-                "class": "Button",
-                "bounds": [100, 200, 300, 250],
-            },
-        ]
-
-        resolver.store_refs("s-1", generation=1, elements=elements)
-        bundle, _ = resolver.resolve_ref("s-1", "^a1", current_generation=1)
-
-        assert bundle is not None
-        result = bundle.to_dict()
-
-        # New fields must be in the dict
-        assert "ancestry_path" in result
-        assert "element_hash" in result
-        assert result["ancestry_path"] == ""
-        assert result["element_hash"] == ""
+        assert LocatorBundle.from_dict(bundle.to_dict()) == bundle

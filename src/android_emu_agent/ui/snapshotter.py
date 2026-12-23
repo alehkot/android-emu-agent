@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass, field
-from hashlib import md5
+from dataclasses import dataclass
 from itertools import count
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +14,7 @@ from lxml import etree
 from android_emu_agent.ui.refs import format_ref
 
 if TYPE_CHECKING:
-    pass
+    from android_emu_agent.ui.ref_resolver import LocatorBundle
 
 logger = structlog.get_logger()
 
@@ -34,6 +33,14 @@ STRUCTURAL_CLASS_MARKERS = (
     "fragmentcontainerview",
 )
 
+# AutoCompleteTextView and its multi-value variant extend EditText under names of their own.
+TEXT_FIELD_CLASSES = ("edittext", "autocompletetextview")
+
+
+def is_text_field(class_name: str) -> bool:
+    """Return whether a widget class accepts typed text."""
+    return class_name.lower().endswith(TEXT_FIELD_CLASSES)
+
 
 @dataclass
 class ElementNode:
@@ -48,10 +55,9 @@ class ElementNode:
     state: dict[str, bool]
     content_desc: str | None = None
     text: str | None = None
+    hint: str | None = None  # What a text field asks for, whatever has been typed into it
     index: int = 0
     ancestry_path: str = ""
-    element_hash: str = ""
-    selector_chain: list[dict[str, str]] = field(default_factory=list)
 
     def to_public_dict(self) -> dict[str, Any]:
         """Convert to public snapshot schema."""
@@ -72,10 +78,9 @@ class ElementNode:
         return {
             **self.to_public_dict(),
             "generation": generation,
+            "hint": self.hint,
             "index": self.index,
             "ancestry_path": self.ancestry_path,
-            "element_hash": self.element_hash,
-            "selector_chain": self.selector_chain,
         }
 
 
@@ -185,7 +190,7 @@ class UISnapshotter:
             ref_counter=ref_counter,
             parent_path=[],
             interactive_only=interactive_only,
-            interactive_ancestor=False,
+            text_is_owned=False,
             sibling_index=0,
             elements=elements,
         )
@@ -200,19 +205,17 @@ class UISnapshotter:
         ref_counter: Iterator[int],
         parent_path: list[str],
         interactive_only: bool,
-        interactive_ancestor: bool,
+        text_is_owned: bool,
         sibling_index: int,
         elements: list[ElementNode],
     ) -> None:
         """Walk the hierarchy and collect actionable elements."""
         class_name = node.get("class", node.tag)
         ancestry_path = "/".join([*parent_path, class_name])
-        interactive = self._is_interactive(node)
         include = self._should_include(
             node=node,
             interactive_only=interactive_only,
-            interactive=interactive,
-            interactive_ancestor=interactive_ancestor,
+            text_is_owned=text_is_owned,
         )
 
         if include:
@@ -228,7 +231,6 @@ class UISnapshotter:
                 elements.append(element)
 
         child_nodes = [child for child in node if isinstance(child, etree._Element)]
-        next_interactive_ancestor = interactive_ancestor or interactive
         for index, child in enumerate(child_nodes):
             self._collect_elements(
                 node=child,
@@ -236,7 +238,7 @@ class UISnapshotter:
                 ref_counter=ref_counter,
                 parent_path=[*parent_path, class_name],
                 interactive_only=interactive_only,
-                interactive_ancestor=next_interactive_ancestor,
+                text_is_owned=text_is_owned or self._owns_text(node),
                 sibling_index=index,
                 elements=elements,
             )
@@ -276,14 +278,6 @@ class UISnapshotter:
             "scrollable": node.get("scrollable") == "true",
             "editable": self._is_editable(node),
         }
-        element_hash = self._compute_element_hash(
-            class_name=class_name,
-            resource_id=node.get("resource-id"),
-            content_desc=content_desc,
-            text=text,
-            label=label,
-            ancestry_path=ancestry_path,
-        )
 
         return ElementNode(
             ref=ref,
@@ -294,22 +288,10 @@ class UISnapshotter:
             bounds=bounds,
             content_desc=content_desc or None,
             text=text or None,
+            hint=(node.get("hint") or self._inner_label(node)) if state["editable"] else None,
             state=state,
             index=sibling_index,
             ancestry_path=ancestry_path,
-            element_hash=element_hash,
-            selector_chain=self._build_selector_chain(
-                resource_id=node.get("resource-id"),
-                content_desc=content_desc or None,
-                text=text or None,
-                label=label,
-                role=role,
-                state=state,
-                class_name=class_name,
-                ancestry_path=ancestry_path,
-                element_hash=element_hash,
-                index=sibling_index,
-            ),
         )
 
     def _parse_bounds(self, bounds_str: str) -> list[int]:
@@ -360,8 +342,7 @@ class UISnapshotter:
         *,
         node: etree._Element,
         interactive_only: bool,
-        interactive: bool,
-        interactive_ancestor: bool,
+        text_is_owned: bool,
     ) -> bool:
         """Apply compact actionable filtering while preserving full snapshots."""
         if node.tag == "hierarchy":
@@ -373,10 +354,10 @@ class UISnapshotter:
         if not interactive_only:
             return True
 
-        if interactive:
+        if self._is_interactive(node):
             return True
 
-        if interactive_ancestor:
+        if text_is_owned:
             return False
 
         label = self._own_label(node)
@@ -400,11 +381,7 @@ class UISnapshotter:
 
     def _is_editable(self, node: etree._Element) -> bool:
         """Infer editable semantics when hierarchy flags contradict the widget class."""
-        if node.get("editable") == "true":
-            return True
-
-        class_name = node.get("class", "").lower()
-        return class_name.endswith("edittext")
+        return node.get("editable") == "true" or is_text_field(node.get("class", ""))
 
     def _is_structural(self, node: etree._Element) -> bool:
         """Return whether the node is likely layout-only noise."""
@@ -430,15 +407,15 @@ class UISnapshotter:
 
     def _proxy_label(self, node: etree._Element) -> str | None:
         """Borrow useful descendant text for unlabeled interactive containers."""
-        if self._own_label(node):
+        return None if self._own_label(node) else self._inner_label(node)
+
+    def _inner_label(self, node: etree._Element) -> str | None:
+        """Return the text inside an element that says what the element is."""
+        if not self._owns_text(node):
             return None
 
-        descendants = [
-            child for child in node.iterdescendants() if isinstance(child, etree._Element)
-        ]
-        for descendant in descendants:
-            if self._is_interactive(descendant):
-                continue
+        own_descendants = list(self._own_descendants(node))
+        for descendant in own_descendants:
             label = self._own_label(descendant)
             # Skip icon-only text such as "•" or an emoji, which uiautomator2 dumps as "..":
             # a chip reading "💧 Water" should be labelled "Water", not "..".
@@ -449,97 +426,52 @@ class UISnapshotter:
             ):
                 return label
 
-        # Flutter's root view is focusable but has no action, and every labelled node in it
-        # is focusable too. Naming it after the first button would list a full-screen
-        # "Encyclopedia" element whose tap lands mid-screen, not on that button.
-        if not self._is_editable(node) and not any(
-            node.get(attr) == "true"
-            for attr in ("clickable", "scrollable", "checkable", "long-clickable")
+        label = next(filter(None, map(self._own_label, own_descendants)), None)
+        if label is None:
+            controls = [child for child in node.iterdescendants() if self._is_interactive(child)]
+            if len(controls) == 1:  # a row is what its only checkbox says
+                label = self._own_label(controls[0]) or self._inner_label(controls[0])
+        return label
+
+    def _owns_text(self, node: etree._Element) -> bool:
+        """Return whether text inside a node is part of it, as in a clickable row.
+
+        A list is not what its rows say, and neither is a root view that only takes focus, like
+        Flutter's. Named after a row, it would read as that row, while a tap on it lands in the
+        middle of the screen.
+        """
+        if node.get("scrollable") == "true" or self._infer_role(node.get("class", ""), node) in {
+            "list",
+            "scrollable",
+        }:
+            return False
+        if self._is_editable(node) or any(
+            node.get(attr) == "true" for attr in ("clickable", "checkable", "long-clickable")
         ):
-            return None
+            return True
+        return node.get("focusable") == "true" and self._own_label(node) is not None
 
-        for descendant in descendants:
-            label = self._own_label(descendant)
-            if label:
-                return label
+    def _own_descendants(self, node: etree._Element) -> Iterator[etree._Element]:
+        """Walk a node's descendants, leaving out interactive ones, which own their text."""
+        for child in node:
+            if not self._is_interactive(child):
+                yield child
+                yield from self._own_descendants(child)
 
-        return None
 
-    def _compute_element_hash(
-        self,
-        *,
-        class_name: str,
-        resource_id: str | None,
-        content_desc: str | None,
-        text: str | None,
-        label: str | None,
-        ancestry_path: str,
-    ) -> str:
-        """Compute a stable hash for rebinding heuristics."""
-        raw = "|".join(
-            [
-                self._normalize_resource_id(resource_id),
-                content_desc or "",
-                text or "",
-                label or "",
-                class_name,
-                ancestry_path,
-            ]
-        )
-        return md5(raw.encode()).hexdigest()[:12]
+def find_on_screen(device: Any, locator: LocatorBundle) -> list[ElementNode]:
+    """Return what the screen shows right now that looks like a ref's element.
 
-    def _build_selector_chain(
-        self,
-        *,
-        resource_id: str | None,
-        content_desc: str | None,
-        text: str | None,
-        label: str | None,
-        role: str,
-        state: dict[str, bool],
-        class_name: str,
-        ancestry_path: str,
-        element_hash: str,
-        index: int,
-    ) -> list[dict[str, str]]:
-        """Build a narrow selector chain for stale-ref rebinding."""
-        chain: list[dict[str, str]] = []
-        if resource_id:
-            chain.append({"kind": "resource_id", "value": resource_id})
-            normalized_id = self._normalize_resource_id(resource_id)
-            if normalized_id and normalized_id != resource_id:
-                chain.append({"kind": "normalized_resource_id", "value": normalized_id})
-        if content_desc:
-            chain.append({"kind": "content_desc", "value": content_desc})
-        if text:
-            chain.append({"kind": "text", "value": text})
-        if label and label not in {text, content_desc}:
-            chain.append({"kind": "label", "value": label})
-        if role:
-            chain.append({"kind": "role", "value": role})
-        signature = self._state_signature(state)
-        if signature:
-            chain.append({"kind": "state_signature", "value": signature})
-        if element_hash:
-            chain.append({"kind": "element_hash", "value": element_hash})
-        if ancestry_path:
-            chain.append({"kind": "ancestry_path", "value": ancestry_path})
-        chain.append({"kind": "class_name", "value": class_name})
-        chain.append({"kind": "class_index", "value": f"{class_name}#{index}"})
-        return chain
-
-    def _normalize_resource_id(self, resource_id: str | None) -> str:
-        """Normalize framework-emitted resource identifiers and test tags."""
-        if not resource_id:
-            return ""
-        if ":id/" in resource_id:
-            return resource_id.split(":id/", 1)[1]
-        return resource_id
-
-    def _state_signature(self, state: dict[str, bool]) -> str:
-        """Build a compact semantic-state signature for matching generic host views."""
-        return "|".join(
-            key
-            for key in ("clickable", "editable", "checked", "scrollable")
-            if state.get(key, False)
-        )
+    This reads a fresh dump instead of asking uiautomator2's selectors, which see only the
+    focused window (not, say, the suggestions under a search box) and cannot match text that
+    the dump alters, such as emoji.
+    """
+    snapshotter = UISnapshotter()
+    for compact in (True, False):  # the ref may come from a compact or from a full snapshot
+        xml = device.dump_hierarchy(compressed=compact, pretty=False)
+        tree = etree.fromstring(xml.encode() if isinstance(xml, str) else xml)
+        elements = snapshotter._extract_elements(tree, generation=0, interactive_only=compact)
+        found = [element for element in elements if locator.matches(element)]
+        if found:
+            return found
+    return []

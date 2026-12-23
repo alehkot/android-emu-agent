@@ -249,6 +249,32 @@ class TestInteractiveFilter:
         assert snapshot.elements[0].class_name == "android.widget.FrameLayout"
         assert not snapshot.elements[0].label
 
+    def test_list_is_not_named_after_its_first_row(self) -> None:
+        """A tap on a list lands in its middle, so its label must not read like a row's."""
+        xml = b"""<hierarchy>
+            <node class="androidx.recyclerview.widget.RecyclerView" focusable="true"
+                  scrollable="true" bounds="[0,0][1080,2400]">
+                <node class="android.widget.TextView" text="2 contacts" bounds="[0,0][900,90]" />
+                <node class="android.widget.LinearLayout" clickable="true" bounds="[0,90][900,180]">
+                    <node class="android.widget.TextView" text="Alice" bounds="[9,99][90,171]" />
+                </node>
+                <node class="android.widget.LinearLayout" clickable="true" bounds="[0,180][900,270]">
+                    <node class="android.widget.CheckBox" text="Bob" checkable="true"
+                          clickable="true" bounds="[9,189][90,261]" />
+                </node>
+            </node>
+        </hierarchy>"""
+
+        elements = UISnapshotter().parse_hierarchy(xml, "s-1", 1, {}, {}).elements
+
+        assert [(element.role, element.label) for element in elements] == [
+            ("list", None),
+            ("text", "2 contacts"),
+            ("clickable", "Alice"),
+            ("clickable", "Bob"),
+            ("checkbox", "Bob"),
+        ]
+
     def test_full_mode_keeps_structure_and_text_nodes(self) -> None:
         """Full snapshots should preserve container and text nodes."""
         xml = b"""<hierarchy>

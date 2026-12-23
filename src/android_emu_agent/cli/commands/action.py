@@ -21,8 +21,8 @@ def action_tap(
 ) -> None:
     """Tap an element.
 
-    Take a fresh snapshot first and copy the complete ^ref from it. Refs are generation-scoped,
-    so re-snapshot after every action. Use a selector when no stable ref is available.
+    Copy the complete ^ref from the latest snapshot. After a tap that changes the screen, take a
+    new snapshot before you use another ref. Use a selector when you have no ref.
 
     Examples:
 
@@ -67,8 +67,8 @@ def action_set_text(
 ) -> None:
     """Replace the existing text on an element (an empty string clears it).
 
-    Tap the field and re-snapshot before setting text, because focusing a field can change the
-    UI. Press back afterwards to dismiss the keyboard.
+    Focuses the field first. The keyboard can stay open and hide other elements; 'action back'
+    closes it.
 
     Examples:
 

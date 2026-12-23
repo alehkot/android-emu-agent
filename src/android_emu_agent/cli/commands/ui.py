@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import typer
 
 from android_emu_agent.cli.daemon_client import DaemonClient
@@ -38,18 +40,53 @@ def _validate_snapshot_flags(full: bool, raw: bool) -> str:
     return "compact"
 
 
+def _snapshot_text(data: dict[str, Any]) -> str:
+    """Render a snapshot with one line per element, naming only the states that apply."""
+    elements = data.get("elements", [])
+    context = data.get("context") or {}
+    header = (
+        f"session={data.get('session_id')} generation={data.get('generation')} "
+        f"elements={len(elements)}"
+    )
+    if context.get("package"):
+        header += f" app={context['package']}/{context.get('activity') or ''}"
+    if context.get("system_dialogs"):
+        header += f" dialogs={','.join(context['system_dialogs'])}"
+    if context.get("ime_visible"):
+        header += " keyboard=visible"
+
+    lines = [header]
+    for elem in elements:
+        state = elem.get("state") or {}
+        text = elem.get("text") or ""
+        label = elem.get("label") or text
+        line = (
+            f"{elem['ref']} {elem.get('role') or 'element'} '{label}' "
+            f"id={elem.get('resource_id') or '-'} bounds={elem.get('bounds')}"
+        )
+        if state.get("editable") and text != label:
+            line += f" text='{text}'"
+        flags = [name for name in ("checked", "selected", "focused") if state.get(name)]
+        if state.get("enabled") is False:
+            flags.append("disabled")
+        # Text on the screen can contain line breaks. Escaped, it cannot pass for another element.
+        lines.append("\\n".join(" ".join([line, *flags]).splitlines()))
+    return "\n".join(lines)
+
+
 @app.command("snapshot")
 def ui_snapshot(
     session_id: str = typer.Argument(..., help="Session ID"),
-    full: bool = typer.Option(False, "--full", help="Include all nodes (JSON)"),
+    full: bool = typer.Option(False, "--full", help="Include all nodes"),
     raw: bool = typer.Option(False, "--raw", help="Return raw XML hierarchy"),
     format_: str = typer.Option("json", "--format", "-f", help="Output format: json|text"),
+    json_output: bool = typer.Option(False, "--json", help="Output JSON (the default)"),
 ) -> None:
     """Take a UI snapshot.
 
     Modes (mutually exclusive):
-    - Default (compact): Interactive elements only, JSON format
-    - --full: All elements, JSON format
+    - Default (compact): Interactive elements only
+    - --full: All elements
     - --raw: Original XML hierarchy string
 
     Structured daemon errors retain their JSON output and exit 1 in every mode.
@@ -57,14 +94,14 @@ def ui_snapshot(
     Examples:
 
     ```bash
-    # Compact snapshot: interactive elements with ^refs
-    android-emu-agent ui snapshot s-abc123
-
-    # Readable text output while exploring a screen
+    # Interactive elements with ^refs, one line each; far shorter than JSON
     android-emu-agent ui snapshot s-abc123 --format text
 
+    # The same elements as JSON
+    android-emu-agent ui snapshot s-abc123
+
     # Include labels and containers when a target is missing
-    android-emu-agent ui snapshot s-abc123 --full
+    android-emu-agent ui snapshot s-abc123 --full --format text
     ```
     """
     try:
@@ -87,18 +124,8 @@ def ui_snapshot(
         return
 
     data = resp.json()
-    if format_ == "text" and not data.get("error"):
-        elements = data.get("elements", [])
-        header = (
-            f"session={data.get('session_id')} generation={data.get('generation')} "
-            f"elements={len(elements)}"
-        )
-        typer.echo(header)
-        for elem in elements:
-            label = elem.get("label") or elem.get("text") or ""
-            role = elem.get("role") or "element"
-            rid = elem.get("resource_id") or "-"
-            typer.echo(f"{elem['ref']} {role} '{label}' id={rid} bounds={elem.get('bounds')}")
+    if format_ == "text" and not json_output and not data.get("error"):
+        typer.echo(_snapshot_text(data))
         return
 
     handle_response(resp, json_output=True)

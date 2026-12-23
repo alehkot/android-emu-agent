@@ -12,6 +12,16 @@ from fastapi.testclient import TestClient
 
 from android_emu_agent.actions.executor import ActionExecutor
 from android_emu_agent.ui.ref_resolver import RefResolver
+from tests.conftest import screen
+
+FIELD_INFO = {"className": "android.widget.EditText"}
+# A field in a popup: it is in the dump, but selectors only see the focused window.
+UNSELECTABLE_FIELD = {
+    "ref": "^g2a1",
+    "resource_id": "missing:id/input",
+    "class": "android.widget.EditText",
+    "bounds": [100, 100, 500, 200],
+}
 
 
 @dataclass
@@ -101,25 +111,19 @@ def _client_with_core(device: MagicMock, generation: int = 2) -> Any:
         yield client, ref_resolver
 
 
-def test_swipe_uses_ref_container_bounds() -> None:
-    """Swipe should use container ref bounds instead of full-screen bounds."""
+def test_swipe_uses_bounds_the_ref_container_has_now() -> None:
+    """Swipe should stay inside the container ref, which may have moved since the snapshot."""
+    container = {
+        "ref": "^a1",
+        "resource_id": "com.example:id/list",
+        "class": "androidx.recyclerview.widget.RecyclerView",
+        "bounds": [100, 0, 300, 500],
+    }
     device = MagicMock()
+    device.dump_hierarchy.return_value = screen({**container, "bounds": [100, 100, 300, 500]})
 
     with _client_with_core(device) as (client, ref_resolver):
-        ref_resolver.store_refs(
-            "s-abc123",
-            generation=2,
-            elements=[
-                {
-                    "ref": "^a1",
-                    "label": "Scrollable list",
-                    "class": "androidx.recyclerview.widget.RecyclerView",
-                    "bounds": [100, 100, 300, 500],
-                    "index": 0,
-                    "ancestry_path": "hierarchy/android.widget.FrameLayout/RecyclerView",
-                }
-            ],
-        )
+        ref_resolver.store_refs("s-abc123", generation=2, elements=[container])
 
         resp = client.post(
             "/actions/swipe",
@@ -137,6 +141,30 @@ def test_swipe_uses_ref_container_bounds() -> None:
     assert data["status"] == "done"
     assert data["bounds"] == [100, 100, 300, 500]
     device.swipe.assert_called_once_with(200, 400, 200, 200, 0.4)
+
+
+def test_swipe_does_nothing_when_the_ref_container_is_gone() -> None:
+    """Swiping where a row was could delete the row that took its place."""
+    row = {
+        "ref": "^g2a1",
+        "resource_id": "com.example:id/row",
+        "label": "Alice",
+        "class": "android.view.ViewGroup",
+        "bounds": [0, 100, 300, 200],
+    }
+    device = MagicMock()
+    device.dump_hierarchy.return_value = screen({**row, "label": "Bob"})
+
+    with _client_with_core(device) as (client, ref_resolver):
+        ref_resolver.store_refs("s-abc123", generation=2, elements=[row])
+        resp = client.post(
+            "/actions/swipe",
+            json={"session_id": "s-abc123", "direction": "left", "container": "^g2a1"},
+        )
+
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "ERR_NOT_FOUND"
+    device.swipe.assert_not_called()
 
 
 def test_screen_swipe_stays_clear_of_top_and_bottom_bars() -> None:
@@ -234,32 +262,17 @@ def test_tap_fallback_does_not_skip_ambiguous_match() -> None:
 
 def test_tap_fallback_executes_preferred_ref_branch() -> None:
     """A valid ref in a fallback chain must not be silently skipped."""
+    preferred = {
+        "ref": "^g2a1",
+        "resource_id": "com.example:id/preferred",
+        "class": "android.widget.Button",
+        "bounds": [100, 100, 300, 200],
+    }
     device = MagicMock()
-    ref_element = MagicMock()
-    ref_element.count = 1
-    fallback_element = MagicMock()
-    fallback_element.count = 1
-
-    def _select(**kwargs: str) -> MagicMock:
-        if kwargs == {"resourceId": "com.example:id/preferred"}:
-            return ref_element
-        return fallback_element
-
-    device.side_effect = _select
+    device.dump_hierarchy.return_value = screen(preferred)
 
     with _client_with_core(device) as (client, ref_resolver):
-        ref_resolver.store_refs(
-            "s-abc123",
-            generation=2,
-            elements=[
-                {
-                    "ref": "^g2a1",
-                    "resource_id": "com.example:id/preferred",
-                    "class": "android.widget.Button",
-                    "bounds": [100, 100, 300, 200],
-                }
-            ],
-        )
+        ref_resolver.store_refs("s-abc123", generation=2, elements=[preferred])
         resp = client.post(
             "/actions/tap",
             json={
@@ -270,38 +283,70 @@ def test_tap_fallback_executes_preferred_ref_branch() -> None:
 
     assert resp.status_code == 200
     assert resp.json()["matched_selector"] == "^g2a1"
-    ref_element.click.assert_called_once_with()
-    fallback_element.click.assert_not_called()
+    device.click.assert_called_once_with(200, 150)
+    device.assert_not_called()
+
+
+@pytest.mark.parametrize("ref", ["^g1a1", "^g2a1"], ids=["stale", "current"])
+@pytest.mark.parametrize("fallback_matches", [1, 0])
+def test_tap_fallback_moves_on_from_a_ref_that_is_gone(ref: str, fallback_matches: int) -> None:
+    """A chain is written for exactly this, so an old ref must not end it."""
+    gone = {"class": "android.widget.Button", "text": "OK", "bounds": [0, 0, 90, 90]}
+    device = MagicMock()
+    device.dump_hierarchy.return_value = screen({**gone, "text": "Delete"})
+    device.return_value.count = fallback_matches
+
+    with _client_with_core(device) as (client, ref_resolver):
+        ref_resolver.store_refs("s-abc123", generation=1, elements=[{**gone, "ref": "^g1a1"}])
+        ref_resolver.store_refs("s-abc123", generation=2, elements=[{**gone, "ref": "^g2a1"}])
+        # The latest snapshot no longer shows the stale ref's element.
+        if ref == "^g1a1":
+            ref_resolver.store_refs(
+                "s-abc123", generation=2, elements=[{**gone, "ref": "^g2a1", "text": "Delete"}]
+            )
+        resp = client.post(
+            "/actions/tap", json={"session_id": "s-abc123", "ref": f'{ref} || text:"Delete"'}
+        )
+
+    device.click.assert_not_called()
+    if fallback_matches:
+        assert resp.json()["matched_selector"] == "text:Delete"
+        device.return_value.click.assert_called_once_with()
+    else:
+        expected = "ERR_STALE_REF" if ref == "^g1a1" else "ERR_NOT_FOUND"
+        assert resp.json()["error"]["code"] == expected
+        device.return_value.click.assert_not_called()
+
+
+def test_forgotten_ref_is_reported_as_stale() -> None:
+    """Only the latest generations are kept, but the ref itself says how old it is."""
+    with _client_with_core(MagicMock(), generation=9) as (client, _ref_resolver):
+        resp = client.post("/actions/tap", json={"session_id": "s-abc123", "ref": "^g2a1"})
+
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "ERR_STALE_REF"
 
 
 def test_clear_fallback_executes_preferred_ref_branch() -> None:
     """Ref branches should work for non-tap element actions too."""
+    preferred = {
+        "ref": "^g2a1",
+        "resource_id": "com.example:id/preferred",
+        "class": "android.widget.EditText",
+        "bounds": [100, 100, 500, 200],
+    }
     device = MagicMock()
+    device.dump_hierarchy.return_value = screen(preferred)
     ref_element = MagicMock()
     ref_element.count = 1
     fallback_element = MagicMock()
     fallback_element.count = 1
-
-    def _select(**kwargs: str) -> MagicMock:
-        if kwargs == {"resourceId": "com.example:id/preferred"}:
-            return ref_element
-        return fallback_element
-
-    device.side_effect = _select
+    device.side_effect = lambda **kwargs: (
+        ref_element if kwargs.get("resourceId") == "com.example:id/preferred" else fallback_element
+    )
 
     with _client_with_core(device) as (client, ref_resolver):
-        ref_resolver.store_refs(
-            "s-abc123",
-            generation=2,
-            elements=[
-                {
-                    "ref": "^g2a1",
-                    "resource_id": "com.example:id/preferred",
-                    "class": "android.widget.EditText",
-                    "bounds": [100, 100, 500, 200],
-                }
-            ],
-        )
+        ref_resolver.store_refs("s-abc123", generation=2, elements=[preferred])
         resp = client.post(
             "/actions/clear",
             json={
@@ -316,11 +361,32 @@ def test_clear_fallback_executes_preferred_ref_branch() -> None:
     fallback_element.clear_text.assert_not_called()
 
 
+@pytest.mark.parametrize("action", ["set_text", "clear"])
+def test_typing_into_a_button_by_selector_does_not_press_it(action: str) -> None:
+    """uiautomator2 taps an element before it types."""
+    device = MagicMock()
+    device.return_value.count = 1
+    device.return_value.info = {"className": "android.widget.Button"}
+
+    payload = {"session_id": "s-abc123", "ref": 'text:"Pay"'}
+    if action == "set_text":
+        payload["text"] = "x"
+
+    with _client_with_core(device) as (client, _ref_resolver):
+        resp = client.post(f"/actions/{action}", json=payload)
+
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "ERR_NOT_EDITABLE"
+    device.return_value.set_text.assert_not_called()
+    device.return_value.clear_text.assert_not_called()
+
+
 def test_set_text_accepts_unique_selector() -> None:
     """Set-text should honor the selector targets documented for task scripts."""
     device = MagicMock()
     element = MagicMock()
     element.count = 1
+    element.info = FIELD_INFO
     device.return_value = element
 
     with _client_with_core(device) as (client, _ref_resolver):
@@ -346,6 +412,7 @@ def test_clear_tries_fallback_selectors_in_order() -> None:
     missing.count = 0
     found = MagicMock()
     found.count = 1
+    found.info = FIELD_INFO
     device.side_effect = [missing, found]
 
     with _client_with_core(device) as (client, _ref_resolver):
@@ -399,6 +466,7 @@ def test_selector_set_text_returns_structured_action_failure() -> None:
     device = MagicMock()
     element = MagicMock()
     element.count = 1
+    element.info = FIELD_INFO
     element.set_text.side_effect = RuntimeError("uiautomator service stopped")
     device.return_value = element
 
@@ -564,6 +632,7 @@ def test_coordinate_set_text_replaces_existing_content(target: str, text: str) -
     """Direct coordinates and ref fallbacks must replace, including repeated and empty sets."""
     device = MagicMock()
     device.return_value.count = 0
+    device.dump_hierarchy.return_value = screen(UNSELECTABLE_FIELD)
     content = "existing content"
 
     def send_keys(value: str, clear: bool = False) -> None:
@@ -577,18 +646,7 @@ def test_coordinate_set_text_replaces_existing_content(target: str, text: str) -
     device.send_keys.side_effect = send_keys
     device.clear_text.side_effect = clear_text
     with _client_with_core(device) as (client, resolver):
-        resolver.store_refs(
-            "s-abc123",
-            generation=2,
-            elements=[
-                {
-                    "ref": "^g2a1",
-                    "resource_id": "missing:id/input",
-                    "class": "android.widget.EditText",
-                    "bounds": [100, 100, 500, 200],
-                }
-            ],
-        )
+        resolver.store_refs("s-abc123", generation=2, elements=[UNSELECTABLE_FIELD])
         for _ in range(2):
             response = client.post(
                 "/actions/set_text",
@@ -621,6 +679,7 @@ def test_coordinate_clear_uses_supported_clear_api(target: str) -> None:
     """Clearing must empty the field without an unsupported IME editor action."""
     device = MagicMock()
     device.return_value.count = 0
+    device.dump_hierarchy.return_value = screen(UNSELECTABLE_FIELD)
     content = "existing content"
 
     def clear_text() -> None:
@@ -630,18 +689,7 @@ def test_coordinate_clear_uses_supported_clear_api(target: str) -> None:
     device.clear_text.side_effect = clear_text
     device.send_action.side_effect = ValueError("unsupported editor action")
     with _client_with_core(device) as (client, resolver):
-        resolver.store_refs(
-            "s-abc123",
-            generation=2,
-            elements=[
-                {
-                    "ref": "^g2a1",
-                    "resource_id": "missing:id/input",
-                    "class": "android.widget.EditText",
-                    "bounds": [100, 100, 500, 200],
-                }
-            ],
-        )
+        resolver.store_refs("s-abc123", generation=2, elements=[UNSELECTABLE_FIELD])
         response = client.post("/actions/clear", json={"session_id": "s-abc123", "ref": target})
     assert response.status_code == 200
     assert response.json()["status"] == "done"
@@ -661,22 +709,12 @@ def test_coordinate_text_failures_are_not_reported_as_success(
     """Never mutate after a failed focus, and surface driver failures through both paths."""
     device = MagicMock()
     device.return_value.count = 0
+    device.dump_hierarchy.return_value = screen(UNSELECTABLE_FIELD)
     mutation = device.send_keys if action == "set_text" else device.clear_text
     failing_call = device.click if failed_step == "click" else mutation
     failing_call.side_effect = RuntimeError("device input failed")
     with _client_with_core(device) as (client, resolver):
-        resolver.store_refs(
-            "s-abc123",
-            generation=2,
-            elements=[
-                {
-                    "ref": "^g2a1",
-                    "resource_id": "missing:id/input",
-                    "class": "android.widget.EditText",
-                    "bounds": [100, 100, 500, 200],
-                }
-            ],
-        )
+        resolver.store_refs("s-abc123", generation=2, elements=[UNSELECTABLE_FIELD])
         payload = {"session_id": "s-abc123", "ref": target}
         if action == "set_text":
             payload["text"] = "replacement"
