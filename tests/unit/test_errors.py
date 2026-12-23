@@ -87,7 +87,7 @@ class TestErrorConstructors:
 
         assert error.code == "ERR_DEVICE_OFFLINE"
         assert "emulator-5554" in error.message
-        assert "devices list" in error.remediation
+        assert "device list" in error.remediation
 
     def test_not_emulator_error(self) -> None:
         """Should create not-emulator error."""
@@ -161,14 +161,6 @@ class TestErrorConstructors:
         error = package_not_found_error("com.missing.app")
         assert error.code == "ERR_PACKAGE_NOT_FOUND"
         assert "com.missing.app" in error.message
-
-    def test_launch_failed_error(self) -> None:
-        """Should create launch failed error."""
-        from android_emu_agent.errors import launch_failed_error
-
-        error = launch_failed_error("com.test.app", "Activity not found")
-        assert error.code == "ERR_LAUNCH_FAILED"
-        assert "com.test.app" in error.message
 
     def test_invalid_uri_error(self) -> None:
         """Should create invalid URI error."""

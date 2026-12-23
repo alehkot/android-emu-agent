@@ -106,7 +106,10 @@ def device_offline_error(serial: str) -> AgentError:
         code="ERR_DEVICE_OFFLINE",
         message=f"Device offline: {serial}",
         context={"serial": serial},
-        remediation="Check device connection with 'devices list' and reconnect",
+        remediation=(
+            "Compare 'device list' with 'adb devices'. If only adb lists the device, it is not "
+            "responding: restart it. Otherwise reconnect it."
+        ),
     )
 
 
@@ -208,7 +211,7 @@ def snapshot_failed_error(name: str, reason: str) -> AgentError:
         code="ERR_SNAPSHOT_FAILED",
         message=f"Snapshot '{name}' failed: {reason}",
         context={"name": name, "reason": reason},
-        remediation="Check snapshot name exists with 'emulator -avd <name> -list-snapshots'.",
+        remediation="Check snapshot name exists with 'emulator -avd <name> -snapshot-list'.",
     )
 
 
@@ -300,6 +303,32 @@ def daemon_start_error(pid: int, reason: str) -> AgentError:
     )
 
 
+def daemon_offline_error(reason: str) -> AgentError:
+    """Create error for a lost connection, after which nobody knows if the command ran."""
+    return AgentError(
+        code="ERR_DAEMON_OFFLINE",
+        message=f"No connection to the daemon: {reason}",
+        context={"reason": reason},
+        remediation=(
+            "Run 'daemon status' and inspect ~/.android-emu-agent/daemon.log. The command may "
+            "have run, so check its effect before repeating it."
+        ),
+    )
+
+
+def daemon_timeout_error(request: str, timeout_seconds: float | None) -> AgentError:
+    """Create error for a request that the daemon did not answer in time."""
+    return AgentError(
+        code="ERR_DAEMON_TIMEOUT",
+        message=f"No answer from the daemon within {timeout_seconds} seconds: {request}",
+        context={"request": request, "timeout_seconds": timeout_seconds},
+        remediation=(
+            "The command may still be running, so check its effect before repeating it. "
+            "A frozen app or a busy device can cause this."
+        ),
+    )
+
+
 def daemon_identity_error(pid: int) -> AgentError:
     """Create error when a PID file cannot be tied to the live daemon socket."""
     return AgentError(
@@ -346,16 +375,6 @@ def package_not_found_error(package: str) -> AgentError:
     )
 
 
-def launch_failed_error(package: str, reason: str) -> AgentError:
-    """Create error for app launch failure."""
-    return AgentError(
-        code="ERR_LAUNCH_FAILED",
-        message=f"Failed to launch {package}: {reason}",
-        context={"package": package, "reason": reason},
-        remediation="Verify package is installed and has a launchable activity.",
-    )
-
-
 def invalid_uri_error(uri: str) -> AgentError:
     """Create error for invalid URI."""
     return AgentError(
@@ -393,7 +412,9 @@ def adb_command_error(command: str, reason: str) -> AgentError:
     """Create error for adb command failure."""
     # Text output prints only the message, so add the first line of adb's explanation;
     # context keeps all of it.
-    summary = next((line.strip() for line in reason.splitlines() if line.strip()), "")
+    lines = [line.strip() for line in reason.splitlines()]
+    # Android puts "Exception occurred while executing 'put':" above the exception itself.
+    summary = next((line for line in lines if line and not line.endswith(":")), "")
     return AgentError(
         code="ERR_ADB_COMMAND",
         message=f"adb command failed: {command}" + (f" ({summary})" if summary else ""),

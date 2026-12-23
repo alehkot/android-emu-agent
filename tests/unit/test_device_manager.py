@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import pytest
 
 from android_emu_agent.device.manager import DeviceInfo
+from android_emu_agent.errors import AgentError, snapshot_failed_error
 
 
 class TestSetRotation:
@@ -22,12 +23,13 @@ class TestSetRotation:
 
         manager = DeviceManager()
         mock_device = MagicMock()
+        mock_device.shell2.return_value.returncode = 0
 
         with patch.object(manager, "get_adb_device", return_value=mock_device):
             await manager.set_rotation("emulator-5554", Orientation.PORTRAIT)
 
         # Should disable auto-rotate and set rotation
-        calls = [str(c) for c in mock_device.shell.call_args_list]
+        calls = [str(c) for c in mock_device.shell2.call_args_list]
         assert any("accelerometer_rotation" in c and "0" in c for c in calls)
         assert any("user_rotation" in c and "0" in c for c in calls)
 
@@ -38,11 +40,12 @@ class TestSetRotation:
 
         manager = DeviceManager()
         mock_device = MagicMock()
+        mock_device.shell2.return_value.returncode = 0
 
         with patch.object(manager, "get_adb_device", return_value=mock_device):
             await manager.set_rotation("emulator-5554", Orientation.LANDSCAPE)
 
-        calls = [str(c) for c in mock_device.shell.call_args_list]
+        calls = [str(c) for c in mock_device.shell2.call_args_list]
         assert any("user_rotation" in c and "1" in c for c in calls)
 
     @pytest.mark.asyncio
@@ -52,11 +55,12 @@ class TestSetRotation:
 
         manager = DeviceManager()
         mock_device = MagicMock()
+        mock_device.shell2.return_value.returncode = 0
 
         with patch.object(manager, "get_adb_device", return_value=mock_device):
             await manager.set_rotation("emulator-5554", Orientation.AUTO)
 
-        calls = [str(c) for c in mock_device.shell.call_args_list]
+        calls = [str(c) for c in mock_device.shell2.call_args_list]
         assert any("accelerometer_rotation" in c and "1" in c for c in calls)
 
 
@@ -70,12 +74,13 @@ class TestSetWifi:
 
         manager = DeviceManager()
         mock_device = MagicMock()
+        mock_device.shell2.return_value.returncode = 0
 
         with patch.object(manager, "get_adb_device", return_value=mock_device):
             await manager.set_wifi("emulator-5554", enabled=True)
 
-        mock_device.shell.assert_called_once()
-        call_arg = mock_device.shell.call_args[0][0]
+        mock_device.shell2.assert_called_once()
+        call_arg = mock_device.shell2.call_args[0][0]
         assert "svc wifi enable" in call_arg
 
     @pytest.mark.asyncio
@@ -85,11 +90,12 @@ class TestSetWifi:
 
         manager = DeviceManager()
         mock_device = MagicMock()
+        mock_device.shell2.return_value.returncode = 0
 
         with patch.object(manager, "get_adb_device", return_value=mock_device):
             await manager.set_wifi("emulator-5554", enabled=False)
 
-        call_arg = mock_device.shell.call_args[0][0]
+        call_arg = mock_device.shell2.call_args[0][0]
         assert "svc wifi disable" in call_arg
 
 
@@ -103,11 +109,12 @@ class TestSetMobile:
 
         manager = DeviceManager()
         mock_device = MagicMock()
+        mock_device.shell2.return_value.returncode = 0
 
         with patch.object(manager, "get_adb_device", return_value=mock_device):
             await manager.set_mobile("emulator-5554", enabled=True)
 
-        call_arg = mock_device.shell.call_args[0][0]
+        call_arg = mock_device.shell2.call_args[0][0]
         assert "svc data enable" in call_arg
 
     @pytest.mark.asyncio
@@ -117,12 +124,38 @@ class TestSetMobile:
 
         manager = DeviceManager()
         mock_device = MagicMock()
+        mock_device.shell2.return_value.returncode = 0
 
         with patch.object(manager, "get_adb_device", return_value=mock_device):
             await manager.set_mobile("emulator-5554", enabled=False)
 
-        call_arg = mock_device.shell.call_args[0][0]
+        call_arg = mock_device.shell2.call_args[0][0]
         assert "svc data disable" in call_arg
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["animations", "stay_awake", "wifi", "mobile", "rotation"])
+async def test_refused_setting_is_not_reported_as_done(setting: str) -> None:
+    """Some vendors block 'settings put' from adb until a developer option is on."""
+    from android_emu_agent.device.manager import DeviceManager, Orientation
+
+    manager = DeviceManager()
+    device = MagicMock()
+    device.shell2.return_value.returncode = 255
+    device.shell2.return_value.output = (
+        "\nException occurred while executing 'put':\n"
+        "java.lang.SecurityException: Permission denial\n\tat com.android.providers.settings"
+    )
+
+    with (
+        patch.object(manager, "get_adb_device", return_value=device),
+        pytest.raises(AgentError) as exc_info,
+    ):
+        value = Orientation.PORTRAIT if setting == "rotation" else True
+        await getattr(manager, f"set_{setting}")("emulator-5554", value)
+
+    assert exc_info.value.code == "ERR_ADB_COMMAND"
+    assert "SecurityException: Permission denial" in exc_info.value.message
 
 
 class TestSetDoze:
@@ -347,7 +380,8 @@ class TestAppLaunch:
         manager = DeviceManager()
         mock_device = MagicMock()
         mock_device.shell.return_value = (
-            "priority=0 preferredOrder=0\ncom.example.app/.LauncherActivity"
+            "1 activities found:\n  Activity #0:\n    priority=0 preferredOrder=0\n"
+            "    com.example.app/.LauncherActivity\n"
         )
         mock_device.shell2.return_value.returncode = 0
         mock_device.shell2.return_value.output = "Starting: Intent { ... }"
@@ -1032,6 +1066,25 @@ class TestEmulatorSnapshot:
         mock_wait.assert_awaited_once_with("emulator-5554")
 
     @pytest.mark.asyncio
+    async def test_failed_snapshot_restore_does_not_leave_the_emulator_stopped(self) -> None:
+        """A wrong snapshot name used to freeze the emulator until someone ran 'avd start'."""
+        from android_emu_agent.device.manager import DeviceManager
+
+        manager = DeviceManager()
+        error = snapshot_failed_error("typo", "KO: no such snapshot")
+        with (
+            patch.object(manager, "evict_device", AsyncMock()),
+            patch.object(
+                manager, "_send_console_command", AsyncMock(side_effect=[None, error, None])
+            ) as mock_console,
+            pytest.raises(AgentError) as exc_info,
+        ):
+            await manager.emulator_snapshot_restore("emulator-5554", "typo")
+
+        assert exc_info.value is error
+        assert mock_console.await_args_list[-1] == call(5554, "avd start")
+
+    @pytest.mark.asyncio
     async def test_snapshot_restore_without_restart(self) -> None:
         """Should support live snapshot load without restarting."""
         from android_emu_agent.device.manager import DeviceManager
@@ -1357,6 +1410,31 @@ class TestDiscoverDevices:
 
         assert sorted(started) == ["emulator-5554", "emulator-5556"]
         assert sorted(manager._devices) == ["emulator-5554", "emulator-5556"]
+
+    @pytest.mark.asyncio
+    async def test_frozen_device_blocks_neither_the_start_nor_its_peers(self) -> None:
+        """One frozen emulator used to keep the daemon from starting for up to ten minutes."""
+        from android_emu_agent.device.manager import DeviceManager
+
+        manager = DeviceManager()
+
+        async def _probe(device: MagicMock) -> object:
+            if device.serial == "frozen":
+                await asyncio.Event().wait()
+            return self._info(device.serial)
+
+        with (
+            patch("adbutils.adb", self._fake_adb(["frozen", "emulator-5554"])),
+            patch.object(manager, "_build_device_info", side_effect=_probe),
+        ):
+            await asyncio.wait_for(manager.start(), timeout=2)
+            info = await asyncio.wait_for(manager.refresh("emulator-5554"), timeout=2)
+            assert info is not None
+            assert info.serial == "emulator-5554"
+            async with asyncio.timeout(2):
+                while "emulator-5554" not in manager._devices:
+                    await asyncio.sleep(0)
+            await manager.stop()
 
     @pytest.mark.asyncio
     async def test_failed_probe_skips_only_that_device(self) -> None:

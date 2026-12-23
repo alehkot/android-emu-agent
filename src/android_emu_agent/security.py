@@ -95,4 +95,4 @@ def write_private_text(path: Path, value: str) -> None:
 def daemon_socket_path() -> Path:
     """Return the socket path the daemon serves, honouring an explicit override."""
     override = os.environ.get(SOCKET_PATH_ENV)
-    return Path(override) if override else DEFAULT_SOCKET_PATH
+    return Path(override).absolute() if override else DEFAULT_SOCKET_PATH

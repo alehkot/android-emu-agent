@@ -86,6 +86,7 @@ async def test_grant_and_revoke_permission_build_shell_commands() -> None:
 async def test_list_permissions_formats_output() -> None:
     """Should return structured permissions and a concise human output."""
     dumpsys = """
+  Package [com.example.app] (1a2b3c):
     requested permissions:
       android.permission.CAMERA
     runtime permissions:
@@ -100,6 +101,15 @@ async def test_list_permissions_formats_output() -> None:
     assert result["permissions"][0]["permission"] == "android.permission.CAMERA"
     assert result["output"] == "android.permission.CAMERA granted"
     assert device.commands == ["dumpsys package com.example.app"]
+
+
+@pytest.mark.asyncio
+async def test_list_permissions_of_a_missing_package_fails() -> None:
+    """dumpsys exits with 0 here, so this used to report success with no permissions."""
+    device = FakeDevice({"dumpsys package no.such.app": "Unable to find package: no.such.app"})
+    with pytest.raises(AgentError) as exc_info:
+        await SystemManager().list_permissions(device, "no.such.app")
+    assert exc_info.value.code == "ERR_PACKAGE_NOT_FOUND"
 
 
 @pytest.mark.asyncio

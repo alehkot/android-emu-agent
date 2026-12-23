@@ -117,11 +117,10 @@ class DeviceManager:
         self._heartbeat_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
-        """Start device manager and begin device discovery."""
+        """Begin device discovery without waiting for it: one frozen device takes seconds."""
         logger.info("device_manager_starting")
-        await self._discover_devices()
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
-        logger.info("device_manager_started", device_count=len(self._devices))
+        logger.info("device_manager_started")
 
     async def stop(self) -> None:
         """Stop device manager and cleanup connections."""
@@ -154,9 +153,9 @@ class DeviceManager:
         """Get device info by serial."""
         return self._devices.get(serial)
 
-    async def refresh(self) -> None:
-        """Force device discovery refresh."""
-        await self._discover_devices()
+    async def refresh(self, serial: str | None = None) -> DeviceInfo | None:
+        """Look for devices again, or only for the given one, and return it if attached."""
+        return await self._discover_devices(only_serial=serial)
 
     async def get_adb_device(self, serial: str) -> AdbDevice | None:
         """Get or create an adbutils device connection."""
@@ -195,7 +194,7 @@ class DeviceManager:
         # way to learn about a newly attached device, so it runs on a miss -- but never on
         # the hot path, where a stale entry is corrected by the discovery and health
         # heartbeats instead.
-        await self._discover_devices()
+        await self._discover_devices(only_serial=serial)
 
         # Serialize setup per serial so concurrent misses do not each open a connection.
         async with self._connect_locks.setdefault(serial, asyncio.Lock()):
@@ -274,6 +273,14 @@ class DeviceManager:
             },
         }
 
+    @staticmethod
+    def _run_checked(device: AdbDevice, command: str) -> None:
+        """Run a device command and raise if the device refuses it."""
+        result = device.shell2(command)
+        if result.returncode != 0:
+            reason = result.output.strip() or f"Exit status {result.returncode}"
+            raise adb_command_error(command, reason)
+
     async def set_animations(self, serial: str, enabled: bool) -> None:
         """Enable or disable system animations."""
         device = await self.get_adb_device(serial)
@@ -283,9 +290,9 @@ class DeviceManager:
         scale = "1" if enabled else "0"
 
         def _apply() -> None:
-            device.shell(f"settings put global window_animation_scale {scale}")
-            device.shell(f"settings put global transition_animation_scale {scale}")
-            device.shell(f"settings put global animator_duration_scale {scale}")
+            self._run_checked(device, f"settings put global window_animation_scale {scale}")
+            self._run_checked(device, f"settings put global transition_animation_scale {scale}")
+            self._run_checked(device, f"settings put global animator_duration_scale {scale}")
 
         await run_device_io(device, _apply)
 
@@ -298,7 +305,7 @@ class DeviceManager:
         value = "3" if enabled else "0"
 
         def _apply() -> None:
-            device.shell(f"settings put global stay_on_while_plugged_in {value}")
+            self._run_checked(device, f"settings put global stay_on_while_plugged_in {value}")
 
         await run_device_io(device, _apply)
 
@@ -309,11 +316,7 @@ class DeviceManager:
             raise RuntimeError(f"Device not found: {serial}")
 
         def _apply() -> None:
-            command = f"pm clear {shlex.quote(package)}"
-            result = device.shell2(command)
-            if result.returncode != 0:
-                reason = result.output.strip() or f"Exit status {result.returncode}"
-                raise adb_command_error(command, reason)
+            self._run_checked(device, f"pm clear {shlex.quote(package)}")
 
         await run_device_io(device, _apply)
 
@@ -384,11 +387,11 @@ class DeviceManager:
         def _apply() -> None:
             if orientation == Orientation.AUTO:
                 # Enable auto-rotate
-                device.shell("settings put system accelerometer_rotation 1")
+                self._run_checked(device, "settings put system accelerometer_rotation 1")
             else:
                 # Disable auto-rotate and set fixed orientation
-                device.shell("settings put system accelerometer_rotation 0")
-                device.shell(f"settings put system user_rotation {orientation.value}")
+                self._run_checked(device, "settings put system accelerometer_rotation 0")
+                self._run_checked(device, f"settings put system user_rotation {orientation.value}")
 
         await run_device_io(device, _apply)
 
@@ -406,7 +409,7 @@ class DeviceManager:
         state = "enable" if enabled else "disable"
 
         def _apply() -> None:
-            device.shell(f"svc wifi {state}")
+            self._run_checked(device, f"svc wifi {state}")
 
         await run_device_io(device, _apply)
 
@@ -424,7 +427,7 @@ class DeviceManager:
         state = "enable" if enabled else "disable"
 
         def _apply() -> None:
-            device.shell(f"svc data {state}")
+            self._run_checked(device, f"svc data {state}")
 
         await run_device_io(device, _apply)
 
@@ -482,26 +485,18 @@ class DeviceManager:
         def _launch() -> str:
             target_activity = activity
             if not target_activity:
-                # Resolve launcher activity
-                resolve_parts = [
-                    "cmd",
-                    "package",
-                    "resolve-activity",
-                    "--brief",
-                    "-c",
-                    "android.intent.category.LAUNCHER",
-                    package,
-                ]
-                output = device.shell(" ".join(shlex.quote(part) for part in resolve_parts))
-                lines = output.strip().split("\n")
-                if len(lines) >= 2:
-                    # Second line contains package/activity
-                    resolved = lines[-1].strip()
-                    if "/" in resolved:
-                        target_activity = resolved.split("/")[1]
-
-            if not target_activity:
-                raise RuntimeError(f"Could not resolve launcher activity for {package}")
+                # An app can have several launcher activities, for example one from LeakCanary.
+                # Take the first, as Android does. resolve-activity answers with a chooser then.
+                launchers = str(
+                    device.shell(
+                        "cmd package query-activities --brief -a android.intent.action.MAIN "
+                        f"-c android.intent.category.LAUNCHER {shlex.quote(package)}"
+                    )
+                )
+                match = re.search(rf"^\s*{re.escape(package)}/(\S+)", launchers, re.MULTILINE)
+                if match is None:
+                    raise RuntimeError(f"Could not resolve launcher activity for {package}")
+                target_activity = match[1]
 
             # Only bare names need package-relative shorthand. A leading dot on
             # a fully qualified class would make Android prepend the app package incorrectly.
@@ -855,10 +850,15 @@ class DeviceManager:
 
     async def _list_adb_devices(self) -> list[AdbDevice]:
         """List ADB devices without probing their metadata."""
-        from adbutils import adb
+        from adbutils import AdbError, adb
 
         def _list() -> list[AdbDevice]:
-            return list(adb.device_list())
+            try:
+                return list(adb.device_list())
+            except (AdbError, subprocess.SubprocessError) as exc:
+                if shutil.which("adb") is None:
+                    raise adb_not_found_error() from exc
+                raise adb_command_error("devices", str(exc)) from exc
 
         return await asyncio.to_thread(_list)
 
@@ -877,47 +877,36 @@ class DeviceManager:
 
         async with self._lock:
             unknown = [serial for serial in discovered if serial not in self._devices]
+            for serial in discovered.keys() & self._devices.keys():
+                self._adb_devices[serial] = discovered[serial]
+            # A targeted refresh is not a global cache reconciliation.
+            if only_serial is None:
+                for serial in self._devices.keys() - discovered.keys():
+                    self._devices.pop(serial, None)
+                    self._adb_devices.pop(serial, None)
+                    self._u2_devices.pop(serial, None)
+                    logger.info("device_disconnected", serial=serial)
+
+        async def _register(serial: str) -> None:
+            info = await self._build_device_info(discovered[serial])
+            async with self._lock:
+                self._devices[serial] = info
+                self._adb_devices[serial] = discovered[serial]
+            logger.info("device_discovered", serial=serial, model=info.model)
 
         # Probing a new device shells out to it for props and root detection. Those calls
         # can stall on a wedged device or one that prompts for root, so they must not run
         # under the state lock: every endpoint reaches this method, and holding the lock
-        # across a probe stalls requests for every other device too. Probe concurrently so
-        # one slow device cannot delay its peers either.
-        probed: dict[str, DeviceInfo] = {}
-        if unknown:
-            results = await asyncio.gather(
-                *(self._build_device_info(discovered[serial]) for serial in unknown),
-                return_exceptions=True,
-            )
-            for serial, result in zip(unknown, results, strict=True):
-                if isinstance(result, DeviceInfo):
-                    probed[serial] = result
-                else:
-                    logger.warning("device_probe_failed", serial=serial, error=str(result))
+        # across a probe stalls requests for every other device too. Probe concurrently, and
+        # register each device when its own probe ends, so a slow one cannot delay its peers.
+        results = await asyncio.gather(*map(_register, unknown), return_exceptions=True)
+        for serial, result in zip(unknown, results, strict=True):
+            if isinstance(result, BaseException):
+                # Left unregistered; the next pass tries again.
+                logger.warning("device_probe_failed", serial=serial, error=repr(result))
 
         async with self._lock:
-            for serial, dev in discovered.items():
-                if serial not in self._devices:
-                    info = probed.get(serial)
-                    if info is None:
-                        # Probe failed; leave the device unregistered and retry next pass.
-                        continue
-                    self._devices[serial] = info
-                    logger.info("device_discovered", serial=serial, model=info.model)
-                self._adb_devices[serial] = dev
-
-            if only_serial is not None:
-                # A targeted refresh is not a global cache reconciliation.
-                return self._devices.get(only_serial) if only_serial in discovered else None
-
-            # Remove disconnected devices
-            disconnected = set(self._devices.keys()) - set(discovered)
-            for serial in disconnected:
-                self._devices.pop(serial, None)
-                self._adb_devices.pop(serial, None)
-                self._u2_devices.pop(serial, None)
-                logger.info("device_disconnected", serial=serial)
-        return None
+            return self._devices.get(only_serial) if only_serial in discovered else None
 
     async def _build_device_info(self, device: AdbDevice) -> DeviceInfo:
         """Build DeviceInfo from adb device."""
@@ -934,7 +923,9 @@ class DeviceManager:
                 "is_emulator": _getprop("ro.kernel.qemu") or "0",
             }
 
-        props = await run_device_io(device, _props)
+        # adbutils applies its timeout only once the device has accepted the command, which a
+        # frozen one never does, so the await needs its own limit.
+        props = await run_device_io(device, _props, io_timeout=DEVICE_PROP_TIMEOUT_S)
 
         serial = device.serial
         if not serial:
@@ -973,11 +964,17 @@ class DeviceManager:
     async def _heartbeat_loop(self) -> None:
         """Periodic heartbeat to check device connectivity."""
         while True:
+            await self._discover_in_background()
             await asyncio.sleep(30)
-            try:
-                await self._discover_devices()
-            except Exception:
-                logger.exception("heartbeat_error")
+
+    async def _discover_in_background(self) -> None:
+        """Discover devices where no caller could report a failure, such as a missing adb."""
+        try:
+            await self._discover_devices()
+        except AgentError as exc:
+            logger.warning("device_discovery_failed", error=exc.message)
+        except Exception:
+            logger.exception("device_discovery_failed")
 
     async def evict_device(self, serial: str) -> None:
         """Remove cached connections for a device, forcing reconnect on next use.
@@ -1109,10 +1106,14 @@ class DeviceManager:
         if restart:
             await self._send_console_command(port, "avd stop")
 
-        await self._send_console_command(port, f"avd snapshot load {name}")
+        try:
+            await self._send_console_command(port, f"avd snapshot load {name}")
+        finally:
+            # Without this, a wrong snapshot name leaves the emulator frozen.
+            if restart:
+                await self._send_console_command(port, "avd start")
 
         if restart:
-            await self._send_console_command(port, "avd start")
             await self._wait_for_emulator_ready(serial)
         else:
             await self.refresh()

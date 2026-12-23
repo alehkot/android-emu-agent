@@ -76,6 +76,24 @@ async def test_cleanup_uses_current_generation_when_it_has_no_refs(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_connect_gives_back_the_space_of_ended_sessions(tmp_path: Path) -> None:
+    """Deleted screens must not stay in the file, nor keep it at its largest size."""
+    path = tmp_path / "state" / "state.db"
+    database = Database(path)
+    await database.connect()
+    await database.save_refs("s-1", 1, [{"ref": f"^g1a{n}", "text": "secret"} for n in range(2000)])
+    await database.delete_session("s-1")
+    await database.disconnect()
+    assert b"secret" in path.read_bytes()
+
+    await database.connect()
+    await database.disconnect()
+
+    assert b"secret" not in path.read_bytes()
+    assert path.stat().st_size < 100_000
+
+
+@pytest.mark.asyncio
 async def test_cleanup_rejects_invalid_retention_count(tmp_path: Path) -> None:
     """A non-positive retention count should fail instead of deleting every ref."""
     database = Database(tmp_path / "state" / "state.db")

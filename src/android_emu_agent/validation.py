@@ -30,7 +30,7 @@ def validate_package(package: str) -> None:
     Raises:
         AgentError: If package name is invalid
     """
-    if not PACKAGE_PATTERN.match(package):
+    if not PACKAGE_PATTERN.fullmatch(package):
         raise invalid_package_error(package)
 
 

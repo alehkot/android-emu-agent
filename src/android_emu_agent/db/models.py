@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -64,6 +65,9 @@ class Database:
             ensure_private_file(self.db_path)
             await self._connection.executescript(SCHEMA)
             await self._connection.commit()
+            # Give back the space of ended sessions, unless another daemon is using the file.
+            with contextlib.suppress(aiosqlite.OperationalError):
+                await self._connection.execute("VACUUM")
         logger.info("database_connected", path=str(self.db_path))
 
     async def disconnect(self) -> None:

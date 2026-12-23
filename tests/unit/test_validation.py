@@ -28,12 +28,13 @@ class TestValidatePackage:
 
         assert exc_info.value.code == "ERR_INVALID_PACKAGE"
 
-    def test_invalid_package_special_chars(self) -> None:
+    @pytest.mark.parametrize("package", ["com.example!app", "com.example.app\n"])
+    def test_invalid_package_special_chars(self, package: str) -> None:
         """Should reject package with special characters."""
         from android_emu_agent.validation import validate_package
 
         with pytest.raises(AgentError) as exc_info:
-            validate_package("com.example!app")
+            validate_package(package)
 
         assert exc_info.value.code == "ERR_INVALID_PACKAGE"
 

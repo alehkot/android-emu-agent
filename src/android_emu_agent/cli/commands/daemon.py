@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import typer
 
 from android_emu_agent.cli.daemon_client import DaemonClient, DaemonController, format_json
@@ -77,7 +75,9 @@ def daemon_stop() -> None:
 
 
 @app.command("status")
-def daemon_status(json_output: bool = typer.Option(False, "--json", help="Output JSON")) -> None:
+def daemon_status(
+    _json_output: bool = typer.Option(False, "--json", help="Output JSON (always the case)"),
+) -> None:
     """Show daemon status.
 
     Reports whether the daemon is running, which process owns the socket, and the daemon's
@@ -96,17 +96,8 @@ def daemon_status(json_output: bool = typer.Option(False, "--json", help="Output
     controller = DaemonController()
     status = controller.status()
 
-    health: dict[str, Any] | None = None
-    try:
-        client = DaemonClient(auto_start=False)
-        resp = client.request("GET", "/health")
-        health = resp.json()
-        client.close()
-    except Exception:
-        health = None
-
-    status["health"] = health
-    if json_output:
-        typer.echo(format_json(status))
-    else:
-        typer.echo(format_json(status))
+    client = DaemonClient(auto_start=False, timeout=10.0)
+    resp = client.request("GET", "/health")
+    client.close()
+    status["health"] = resp.json() if resp.is_success else None
+    typer.echo(format_json(status))

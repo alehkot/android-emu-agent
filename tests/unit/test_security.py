@@ -74,6 +74,7 @@ def test_daemon_start_creates_private_control_files(
     monkeypatch.setattr(controller, "_socket_healthy", lambda: False)
     wait_for_secure_socket = Mock()
     monkeypatch.setattr(controller, "_wait_for_secure_socket", wait_for_secure_socket)
+    monkeypatch.setenv("ANDROID_EMU_AGENT_BRIDGE_JAR", "bridge.jar")
 
     process = SimpleNamespace(pid=12345)
     with patch.object(
@@ -84,6 +85,10 @@ def test_daemon_start_creates_private_control_files(
         assert controller.start() == 12345
 
     assert popen.call_args.kwargs["umask"] == 0o077
+    # Python imports from the working directory, so the caller's folder must not be it.
+    assert popen.call_args.kwargs["cwd"] == state_dir
+    jar = popen.call_args.kwargs["env"]["ANDROID_EMU_AGENT_BRIDGE_JAR"]
+    assert jar == str(Path("bridge.jar").absolute())
     wait_for_secure_socket.assert_called_once_with(process)
     assert _mode(daemon_client.LOG_FILE) == 0o600
     assert _mode(daemon_client.PID_FILE) == 0o600

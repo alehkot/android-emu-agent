@@ -21,6 +21,15 @@ ACTIVITIES = [
     ("org.shared.ui.MainActivity", "org.shared.ui.MainActivity"),
     ("org.shared.ui.Outer$Inner", "org.shared.ui.Outer$Inner"),
 ]
+# What Android 16 prints for an app with two launcher activities.
+LAUNCHERS = """2 activities found:
+  Activity #0:
+    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true
+    com.example.app/{activity}
+  Activity #1:
+    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true
+    com.example.app/leakcanary.internal.activity.LeakLauncherActivity
+"""
 
 
 @pytest.mark.asyncio
@@ -34,7 +43,7 @@ async def test_launch_preserves_activity_class(
     manager = DeviceManager()
     device = MagicMock()
     if resolved:
-        device.shell.return_value = f"priority=0 preferredOrder=0\ncom.example.app/{activity}"
+        device.shell.return_value = LAUNCHERS.format(activity=activity)
     device.shell2.return_value = SimpleNamespace(returncode=0, output="Starting: Intent { ... }")
 
     with patch.object(manager, "get_adb_device", new=AsyncMock(return_value=device)):
@@ -55,8 +64,10 @@ async def test_launch_preserves_activity_class(
         assert shlex.split(device.shell.call_args_list[0].args[0]) == [
             "cmd",
             "package",
-            "resolve-activity",
+            "query-activities",
             "--brief",
+            "-a",
+            "android.intent.action.MAIN",
             "-c",
             "android.intent.category.LAUNCHER",
             "com.example.app",

@@ -7,7 +7,7 @@ import re
 import shlex
 from typing import Any
 
-from android_emu_agent.errors import AgentError
+from android_emu_agent.errors import AgentError, package_not_found_error
 
 _PERMISSION_STATE_RE = re.compile(r"^\s*([A-Za-z0-9_.$]+):\s+granted=(true|false)")
 _PERMISSION_NAME_RE = re.compile(r"^[A-Za-z0-9_.]+$")
@@ -68,6 +68,8 @@ class SystemManager:
     async def list_permissions(self, device: Any, package: str) -> dict[str, Any]:
         """List requested and granted package permissions from dumpsys package."""
         output = await self._shell(device, f"dumpsys package {shlex.quote(package)}")
+        if f"Package [{package}]" not in output:
+            raise package_not_found_error(package)
         permissions = self.parse_permissions(output)
         return {
             "status": "done",

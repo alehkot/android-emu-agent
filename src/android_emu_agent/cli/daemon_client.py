@@ -13,8 +13,15 @@ from typing import Any
 
 import httpx
 
-from android_emu_agent.errors import daemon_start_error, daemon_stop_timeout_error
+from android_emu_agent.errors import (
+    AgentError,
+    daemon_offline_error,
+    daemon_start_error,
+    daemon_stop_timeout_error,
+    daemon_timeout_error,
+)
 from android_emu_agent.security import (
+    SOCKET_PATH_ENV,
     daemon_socket_path,
     migrate_private_tree,
     open_private_append,
@@ -30,6 +37,8 @@ BASE_URL = "http://android-emu-agent"
 RETRYABLE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # Shutdown writes active traces and stops debugger bridges, which can take seconds.
 STOP_TIMEOUT_SECONDS = 10.0
+# A frozen app makes each look at its screen take 10 to 15 seconds, and an action may look twice.
+REQUEST_TIMEOUT_SECONDS = 60.0
 
 
 class DaemonController:
@@ -113,9 +122,17 @@ class DaemonController:
             "--log-level",
             "info",
         ]
+        env = {**os.environ, SOCKET_PATH_ENV: str(self.socket_path)}
+        if jar := env.get("ANDROID_EMU_AGENT_BRIDGE_JAR"):
+            # A relative path means the caller's folder, and the daemon runs in another one.
+            env["ANDROID_EMU_AGENT_BRIDGE_JAR"] = str(Path(jar).absolute())
         with open_private_append(LOG_FILE) as log_handle:
             proc = subprocess.Popen(
                 args,
+                # Python and Uvicorn import from the working directory first, and the caller's
+                # may hold a json.py. The daemon also outlives that folder.
+                cwd=STATE_DIR,
+                env=env,
                 stdout=log_handle,
                 stderr=log_handle,
                 start_new_session=True,
@@ -186,7 +203,7 @@ class DaemonClient:
         socket_path: Path = SOCKET_PATH,
         *,
         auto_start: bool = True,
-        timeout: float = 10.0,
+        timeout: float = REQUEST_TIMEOUT_SECONDS,
     ) -> None:
         self.socket_path = socket_path
         self.auto_start = auto_start
@@ -208,8 +225,27 @@ class DaemonClient:
         *,
         timeout: httpx.Timeout | None = None,
     ) -> httpx.Response:
+        """Send a request. A daemon that gives no answer yields an error response as well."""
         # None preserves the client timeout; an override applies only to this request.
         request_options: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
+        try:
+            return self._send(method, path, json_body, request_options)
+        except AgentError as exc:
+            error = exc
+        except httpx.TimeoutException:
+            limit = (timeout or self._client.timeout).read
+            error = daemon_timeout_error(f"{method} {path}", limit)
+        except httpx.TransportError as exc:
+            error = daemon_offline_error(str(exc))
+        return httpx.Response(503, json={"status": "error", "error": error.to_dict()})
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        json_body: dict[str, Any] | None,
+        request_options: dict[str, Any],
+    ) -> httpx.Response:
         # Issue the request directly rather than preflighting /health: the daemon is up
         # for all but the first command, so a preflight doubles the round trips on every
         # invocation to detect a case the failure path already handles.
@@ -236,13 +272,13 @@ class DaemonClient:
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             try:
-                resp = self._client.get("/health")
+                resp = self._client.get("/health", timeout=1.0)
                 if resp.status_code == 200:
                     return
             except httpx.TransportError:
                 pass
             time.sleep(0.1)
-        raise RuntimeError("Daemon did not become healthy in time")
+        raise daemon_offline_error("it did not become healthy in time")
 
 
 def format_json(data: Any) -> str:

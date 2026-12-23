@@ -166,11 +166,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage daemon lifecycle."""
     logger.info("daemon_starting")
     app.state.core = DaemonCore()
-    await app.state.core.start()
-    _secure_own_socket()
-    yield
-    logger.info("daemon_stopping")
-    await app.state.core.stop()
+    try:
+        await app.state.core.start()
+        _secure_own_socket()
+        yield
+    finally:
+        # Also after a failed start: the database thread would keep the process alive.
+        logger.info("daemon_stopping")
+        await app.state.core.stop()
 
 
 app = FastAPI(
@@ -178,6 +181,12 @@ app = FastAPI(
     version=__version__,
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(AgentError)
+async def agent_error_handler(_request: Request, exc: AgentError) -> JSONResponse:
+    """Report an error no endpoint handles itself, such as adb having gone missing."""
+    return _error_response(exc, status_code=500)
 
 
 @app.middleware("http")
@@ -766,6 +775,8 @@ async def set_animations(req: DeviceSettingRequest) -> EndpointResponse:
     enabled = req.state.lower() == "on"
     try:
         await core.device_manager.set_animations(req.serial, enabled)
+    except AgentError as exc:
+        return _error_response(exc, status_code=400)
     except Exception:
         return _error_response(device_offline_error(req.serial), status_code=404)
     return {"status": "done", "serial": req.serial, "animations": "on" if enabled else "off"}
@@ -778,6 +789,8 @@ async def set_stay_awake(req: DeviceSettingRequest) -> EndpointResponse:
     enabled = req.state.lower() == "on"
     try:
         await core.device_manager.set_stay_awake(req.serial, enabled)
+    except AgentError as exc:
+        return _error_response(exc, status_code=400)
     except Exception:
         return _error_response(device_offline_error(req.serial), status_code=404)
     return {"status": "done", "serial": req.serial, "stay_awake": "on" if enabled else "off"}
@@ -810,6 +823,8 @@ async def set_rotation(req: RotationRequest) -> EndpointResponse:
 
     try:
         await core.device_manager.set_rotation(req.serial, orientation)
+    except AgentError as exc:
+        return _error_response(exc, status_code=400)
     except Exception:
         return _error_response(device_offline_error(req.serial), status_code=404)
 
@@ -822,6 +837,8 @@ async def set_wifi(req: WifiRequest) -> EndpointResponse:
     core: DaemonCore = app.state.core
     try:
         await core.device_manager.set_wifi(req.serial, req.enabled)
+    except AgentError as exc:
+        return _error_response(exc, status_code=400)
     except Exception:
         return _error_response(device_offline_error(req.serial), status_code=404)
     return {"status": "done", "serial": req.serial, "wifi": "on" if req.enabled else "off"}
@@ -833,6 +850,8 @@ async def set_mobile(req: MobileRequest) -> EndpointResponse:
     core: DaemonCore = app.state.core
     try:
         await core.device_manager.set_mobile(req.serial, req.enabled)
+    except AgentError as exc:
+        return _error_response(exc, status_code=400)
     except Exception:
         return _error_response(device_offline_error(req.serial), status_code=404)
     return {"status": "done", "serial": req.serial, "mobile": "on" if req.enabled else "off"}
@@ -978,9 +997,7 @@ async def system_permissions_revoke(req: SystemPermissionRequest) -> EndpointRes
 async def session_start(req: SessionStartRequest) -> EndpointResponse:
     """Start a new session on a device."""
     core: DaemonCore = app.state.core
-    await core.device_manager.refresh()
-    device_info = await core.device_manager.get_device(req.device_serial)
-    if not device_info:
+    if not await core.device_manager.refresh(req.device_serial):
         return _error_response(device_offline_error(req.device_serial), status_code=404)
 
     session = await core.session_manager.create_session(req.device_serial)
@@ -2900,6 +2917,8 @@ async def app_current(req: SessionRequest) -> EndpointResponse:
 
     try:
         data = await core.device_manager.app_current(session.device_serial)
+    except AgentError as exc:
+        return _error_response(exc, status_code=400)
     except Exception:
         return _error_response(device_offline_error(session.device_serial), status_code=404)
 
@@ -2925,6 +2944,8 @@ async def app_task_stack(req: SessionRequest) -> EndpointResponse:
 
     try:
         output = await core.device_manager.app_task_stack(session.device_serial)
+    except AgentError as exc:
+        return _error_response(exc, status_code=400)
     except Exception:
         return _error_response(device_offline_error(session.device_serial), status_code=404)
 
@@ -3018,6 +3039,8 @@ async def app_list(req: AppListRequest) -> EndpointResponse:
             ),
             status_code=400,
         )
+    except AgentError as exc:
+        return _error_response(exc, status_code=400)
     except Exception:
         return _error_response(device_offline_error(serial), status_code=404)
 
@@ -3177,6 +3200,8 @@ async def app_force_stop(req: AppForceStopRequest) -> EndpointResponse:
 
     try:
         await core.device_manager.app_force_stop(session.device_serial, req.package)
+    except AgentError as exc:
+        return _error_response(exc, status_code=400)
     except Exception:
         return _error_response(device_offline_error(session.device_serial), status_code=404)
 

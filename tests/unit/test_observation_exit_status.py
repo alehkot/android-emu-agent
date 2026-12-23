@@ -51,7 +51,7 @@ def _response(result):
 @pytest.mark.parametrize("online", [False, True], ids=["offline", "online"])
 def test_session_start_endpoint_exit_status(monkeypatch, json_output, online):
     core = SimpleNamespace(device_manager=AsyncMock(), session_manager=AsyncMock())
-    core.device_manager.get_device.return_value = {"serial": "emulator-5554"} if online else None
+    core.device_manager.refresh.return_value = {"serial": "emulator-5554"} if online else None
     core.session_manager.create_session.return_value = SimpleNamespace(
         session_id="s-new", device_serial="emulator-5554", generation=0
     )
@@ -215,3 +215,19 @@ def test_text_snapshot_shows_the_app_dialogs_keyboard_and_state(monkeypatch):
         "^g3a3 textfield 'Email' id=- bounds=[0, 9, 9, 18]",
         "^g3a4 textfield 'Email' id=- bounds=[0, 9, 9, 18] text='a@b.c' focused",
     ]
+
+
+def test_device_list_error_exits_nonzero(monkeypatch):
+    error = {"code": "ERR_ADB_NOT_FOUND", "message": "adb command not found"}
+    _transport(monkeypatch, lambda _: httpx.Response(500, json={"status": "error", "error": error}))
+    result = CliRunner().invoke(app, ["device", "list"])
+    assert result.exit_code == 1
+    assert "ERR_ADB_NOT_FOUND" in result.stdout
+
+
+def test_empty_device_list_says_so_without_touching_stdout(monkeypatch):
+    _transport(monkeypatch, lambda _: httpx.Response(200, json={"devices": []}))
+    result = CliRunner().invoke(app, ["device", "list"])
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert "adb devices" in result.stderr

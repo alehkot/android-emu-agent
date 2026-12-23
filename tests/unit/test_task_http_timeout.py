@@ -63,7 +63,7 @@ def test_run_timeout_wiring_and_complete_execution_result(
         requests.append(request)
         assert request.extensions["timeout"] == {
             "connect": 10.0,
-            "read": float(budget) if budget else 10.0,
+            "read": float(budget or 300),
             "write": 10.0,
             "pool": 10.0,
         }
@@ -122,7 +122,7 @@ def test_invalid_budget_rejected_before_client_creation(
 
 
 @pytest.mark.parametrize("script", [False, True])
-def test_explicit_budget_receives_sequential_wait_result(tmp_path, monkeypatch, script):
+def test_default_budget_receives_sequential_wait_result(tmp_path, monkeypatch, script):
     """Model server silence deterministically; MockTransport does not enforce timeouts."""
     path = _file(tmp_path, script)
     requests = []
@@ -145,22 +145,15 @@ def test_explicit_budget_receives_sequential_wait_result(tmp_path, monkeypatch, 
         return httpx.Response(200, json=result)
 
     controller = _install(monkeypatch, respond)
-    default = CliRunner().invoke(task.app, ["run", str(path), "--json"])
-    assert isinstance(default.exception, httpx.ReadTimeout)
+    args = ["run", str(path), "--json"]
+    short = CliRunner().invoke(task.app, [*args, "--http-timeout-seconds", "10"])
+    assert short.exit_code == 1
+    assert json.loads(short.stdout)["error"]["code"] == "ERR_DAEMON_TIMEOUT"
     assert len(requests) == 1
     controller.start.assert_not_called()
-    extended = CliRunner().invoke(
-        task.app,
-        [
-            "run",
-            str(path),
-            "--http-timeout-seconds",
-            "60",
-            "--json",
-        ],
-    )
-    assert extended.exit_code == 0, extended.exception
-    assert json.loads(extended.stdout)["passed"] is True
+    default = CliRunner().invoke(task.app, args)
+    assert default.exit_code == 0, default.exception
+    assert json.loads(default.stdout)["passed"] is True
     assert len(requests) == 2
 
 
@@ -187,14 +180,22 @@ def test_request_override_survives_connect_retry_but_not_health_probe(monkeypatc
         "/tasks/run",
         "/tasks/validate",
     ]
-    assert [r.extensions["timeout"]["read"] for r in requests] == [120, 10, 120, 10]
-    for request in requests:
-        assert all(request.extensions["timeout"][k] == 10 for k in ("connect", "write", "pool"))
+    default = daemon_client.REQUEST_TIMEOUT_SECONDS
+    assert [r.extensions["timeout"]["read"] for r in requests] == [120, 1, 120, default]
+    for request, limit in zip(requests, [10, 1, 10, default], strict=True):
+        assert all(request.extensions["timeout"][k] == limit for k in ("connect", "write", "pool"))
     controller.start.assert_called_once()
 
 
-@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError])
-def test_request_override_does_not_allow_uncertain_mutation_retry(monkeypatch, error):
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (httpx.ReadTimeout, "ERR_DAEMON_TIMEOUT"),
+        (httpx.WriteTimeout, "ERR_DAEMON_TIMEOUT"),
+        (httpx.ReadError, "ERR_DAEMON_OFFLINE"),
+    ],
+)
+def test_request_override_does_not_allow_uncertain_mutation_retry(monkeypatch, error, code):
     requests = []
 
     def respond(request):
@@ -204,8 +205,8 @@ def test_request_override_does_not_allow_uncertain_mutation_retry(monkeypatch, e
     controller = _install(monkeypatch, respond)
     client = daemon_client.DaemonClient()
     try:
-        with pytest.raises(error):
-            client.request("POST", "/tasks/run", timeout=httpx.Timeout(10.0, read=120))
+        response = client.request("POST", "/tasks/run", timeout=httpx.Timeout(10.0, read=120))
+        assert response.json()["error"]["code"] == code
     finally:
         client.close()
     assert len(requests) == 1

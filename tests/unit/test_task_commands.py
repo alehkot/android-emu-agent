@@ -95,7 +95,7 @@ def test_task_run_uses_session_override_and_continue_flag(tmp_path: Path) -> Non
             *,
             timeout: httpx.Timeout | None = None,
         ):
-            assert timeout == httpx.Timeout(10.0)
+            assert timeout == httpx.Timeout(10.0, read=300.0)
             calls.append((method, path, json_body))
             return DummyResponse({"status": "done"})
 
@@ -142,7 +142,7 @@ def test_task_run_script_uses_script_endpoint(tmp_path: Path) -> None:
             *,
             timeout: httpx.Timeout | None = None,
         ):
-            assert timeout == httpx.Timeout(10.0)
+            assert timeout == httpx.Timeout(10.0, read=300.0)
             calls.append((method, path, json_body))
             return DummyResponse({"status": "done"})
 
@@ -190,7 +190,7 @@ def test_task_run_script_uses_session_directive(tmp_path: Path) -> None:
             *,
             timeout: httpx.Timeout | None = None,
         ):
-            assert timeout == httpx.Timeout(10.0)
+            assert timeout == httpx.Timeout(10.0, read=300.0)
             calls.append((method, path, json_body))
             return DummyResponse({"status": "done"})
 
@@ -239,7 +239,7 @@ def test_task_run_script_session_follows_dsl(tmp_path: Path, script: str) -> Non
             *,
             timeout: httpx.Timeout | None = None,
         ):
-            assert timeout == httpx.Timeout(10.0)
+            assert timeout == httpx.Timeout(10.0, read=300.0)
             calls.append((method, path, json_body))
             return DummyResponse({"status": "done"})
 

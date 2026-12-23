@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, patch
 
+import adbutils
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from android_emu_agent.cli import daemon_client
 from android_emu_agent.cli.commands import daemon
 from android_emu_agent.cli.daemon_client import DaemonClient, DaemonController
-from android_emu_agent.errors import AgentError
+from android_emu_agent.daemon import server
+from android_emu_agent.device.manager import DeviceManager
 
 
 @pytest.fixture
@@ -108,9 +111,34 @@ def test_auto_start_failure_does_not_replay_request(startup, method):
     client._client = Mock()
     client._client.request.side_effect = httpx.ConnectError("not running")
     client._wait_for_health = Mock()
-    with pytest.raises(AgentError) as exc:
-        client.request(method, "/devices")
-    assert exc.value.code == "ERR_DAEMON_START_FAILED"
-    assert exc.value.context["pid"] == 5151
+    error = client.request(method, "/devices").json()["error"]
+    assert error["code"] == "ERR_DAEMON_START_FAILED"
+    assert error["context"]["pid"] == 5151
     client._client.request.assert_called_once()
     client._wait_for_health.assert_not_called()
+
+
+def test_daemon_stays_up_without_adb_and_says_what_is_missing(monkeypatch):
+    """Every command used to hang for five seconds here and end in a traceback."""
+    manager = DeviceManager()
+    core = Mock(diagnostics=None, trace_manager=None, device_manager=manager)
+    core.start, core.stop = manager.start, manager.stop
+    monkeypatch.setattr(server, "DaemonCore", Mock(return_value=core))
+    monkeypatch.setattr("shutil.which", Mock(return_value=None))
+    with (
+        patch("adbutils.adb") as adb,
+        TestClient(server.app) as client,
+    ):
+        adb.device_list.side_effect = adbutils.AdbError("No adb exe could be found")
+        response = client.get("/devices")
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "ERR_ADB_NOT_FOUND"
+
+
+def test_failed_start_releases_what_was_started(monkeypatch):
+    """The database thread would otherwise keep a daemon that serves nothing running."""
+    core = Mock(start=AsyncMock(side_effect=RuntimeError("bad schema")), stop=AsyncMock())
+    monkeypatch.setattr(server, "DaemonCore", Mock(return_value=core))
+    with pytest.raises(RuntimeError, match="bad schema"), TestClient(server.app):
+        pass
+    core.stop.assert_awaited_once()

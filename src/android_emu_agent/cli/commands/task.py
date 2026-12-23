@@ -134,7 +134,7 @@ def task_run(
             "--http-timeout-seconds",
             help="HTTP response wait in seconds, not a task deadline or cancellation timeout",
         ),
-    ] = 10.0,
+    ] = 300.0,
 ) -> None:
     """Preflight and run a task; exit 1 if any step or verifier fails."""
     if not math.isfinite(http_timeout_seconds) or http_timeout_seconds <= 0:

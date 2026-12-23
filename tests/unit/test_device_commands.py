@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import typer
+from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from android_emu_agent.cli.commands import device
+from android_emu_agent.daemon import server
+from android_emu_agent.errors import adb_command_error
 
 runner = CliRunner()
 
@@ -94,3 +99,38 @@ def test_string_device_settings_normalize_valid_state() -> None:
         "/devices/animations",
         json_body={"serial": "emulator-5554", "state": "off"},
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "payload"),
+    [
+        ("/devices/animations", "set_animations", {"serial": "e", "state": "on"}),
+        ("/devices/stay_awake", "set_stay_awake", {"serial": "e", "state": "on"}),
+        ("/devices/rotation", "set_rotation", {"serial": "e", "orientation": "portrait"}),
+        ("/devices/wifi", "set_wifi", {"serial": "e", "enabled": True}),
+        ("/devices/mobile", "set_mobile", {"serial": "e", "enabled": True}),
+        ("/app/current", "app_current", {"session_id": "s"}),
+        ("/app/task_stack", "app_task_stack", {"session_id": "s"}),
+        ("/app/list", "list_packages", {"serial": "e"}),
+        ("/app/force_stop", "app_force_stop", {"session_id": "s", "package": "com.example"}),
+    ],
+)
+def test_refused_command_is_not_reported_as_a_lost_device(
+    monkeypatch: pytest.MonkeyPatch, path: str, method: str, payload: dict[str, Any]
+) -> None:
+    """The reason the device gave must reach the user, not a guess that it is offline."""
+    refused = AsyncMock(side_effect=adb_command_error("settings put", "Permission denied"))
+    session = SimpleNamespace(device_serial="e")
+    core = SimpleNamespace(
+        device_manager=SimpleNamespace(
+            get_adb_device=AsyncMock(), get_device=AsyncMock(), **{method: refused}
+        ),
+        session_manager=SimpleNamespace(get_session=AsyncMock(return_value=session)),
+    )
+    monkeypatch.setattr(server.app.state, "core", core, raising=False)
+
+    response = TestClient(server.app).post(path, json=payload)
+
+    refused.assert_awaited_once()
+    assert response.json()["error"]["code"] == "ERR_ADB_COMMAND"
+    assert "Permission denied" in response.json()["error"]["message"]

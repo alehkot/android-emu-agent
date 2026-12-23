@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import typer
 
-from android_emu_agent.cli.daemon_client import DaemonClient, format_json
+from android_emu_agent.cli.daemon_client import DaemonClient
 from android_emu_agent.cli.utils import handle_query_response, handle_response, require_target
 
 app = typer.Typer(help="Device management commands")
@@ -39,12 +39,14 @@ def device_list(json_output: bool = typer.Option(False, "--json", help="Output J
     resp = client.request("GET", "/devices")
     client.close()
 
-    data = resp.json()
-    if json_output:
-        typer.echo(format_json(data))
+    if json_output or resp.is_error:
+        handle_response(resp, json_output=json_output)
         return
 
-    for device in data.get("devices", []):
+    devices = resp.json()["devices"]
+    if not devices:
+        typer.echo("No device answers. Compare with 'adb devices'.", err=True)
+    for device in devices:
         typer.echo(
             f"{device['serial']}  model={device['model']} sdk={device['sdk_version']} "
             f"root={device['is_rooted']} emulator={device['is_emulator']}"

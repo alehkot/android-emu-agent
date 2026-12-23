@@ -34,15 +34,25 @@ def _connect_error() -> httpx.ConnectError:
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
-def test_mutating_request_is_not_replayed_after_transport_error(method: str) -> None:
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (_read_error(), "ERR_DAEMON_OFFLINE"),
+        (httpx.ReadTimeout("no answer"), "ERR_DAEMON_TIMEOUT"),
+    ],
+)
+def test_mutating_request_is_not_replayed_after_transport_error(
+    method: str, failure: httpx.TransportError, code: str
+) -> None:
     """An uncertain mutation result must be returned to the caller without replay."""
-    transport_client = Mock()
-    transport_client.request.side_effect = _read_error()
+    transport_client = Mock(timeout=httpx.Timeout(10.0))
+    transport_client.request.side_effect = failure
     client, controller, wait_for_health = _client_with_transport(transport_client)
 
-    with pytest.raises(httpx.ReadError):
-        client.request(method, "/actions/tap", json_body={"session_id": "s-1"})
+    response = client.request(method, "/actions/tap", json_body={"session_id": "s-1"})
 
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == code
     transport_client.request.assert_called_once()
     controller.start.assert_not_called()
     wait_for_health.assert_not_called()

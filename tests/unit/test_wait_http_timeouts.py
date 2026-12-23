@@ -95,4 +95,4 @@ def test_current_app_retains_regular_transport_budget(monkeypatch) -> None:
     )
     result = CliRunner().invoke(expect.app, ["current-app", "s-1", "--package", "com.example"])
     assert result.exit_code == 0
-    assert requests[0].extensions["timeout"]["read"] == 10.0
+    assert requests[0].extensions["timeout"]["read"] == daemon_client.REQUEST_TIMEOUT_SECONDS
