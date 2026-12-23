@@ -78,7 +78,7 @@ If the agent is deciding autonomously, confirm with the user first.
 | Wait commands       | `wait idle`, `wait text`, `wait activity`, `wait exists`     |
 | Artifacts           | `artifact screenshot`, `artifact logs`, `artifact bundle`    |
 | Navigation taps     | Tapping tabs, menu items, "Back", "Next", "Close", "Dismiss" |
-| Scrolling           | `action scroll *`, `action swipe *`                          |
+| Scrolling           | `action scroll *`                                            |
 | System navigation   | `action back`, `action home`, `action recents`               |
 | Read-only queries   | `device list`, `session list`, `daemon status`               |
 
@@ -87,16 +87,22 @@ If the agent is deciding autonomously, confirm with the user first.
 - If the user's task is purely informational (inquiry), even "Always safe" actions like navigation
   taps require justification. See Inquiry vs. Action Tasks below.
 - If the tap target is unlabeled or unknown, see Unknown and Unlabeled Elements below.
+- `action swipe` on a row, card or notification can delete or dismiss it. Use `action scroll` to
+  move through a list, and confirm a swipe that removes something.
 
 **Requires confirmation (unless user explicitly requested):**
 
 | Category                | Examples                                                             |
 | ----------------------- | -------------------------------------------------------------------- |
-| App lifecycle           | `app reset`, `app force-stop`, `app uninstall`                       |
+| App lifecycle           | `app install`, `app reset`, `app force-stop`, `app uninstall`        |
+| Emulator state          | `emulator start --wipe-data`, `snapshot restore`, `emulator stop`    |
+| Permissions             | `system permissions grant`, `system permissions revoke`              |
 | Autonomous text entry   | `action set-text` when the user did not dictate the text content     |
 | Destructive tap targets | Tapping "Delete", "Submit", "Place order", "Purchase", "Send"        |
-| File operations         | `file push` (writes to device)                                       |
-| Device settings         | `device set *` (changes device state)                                |
+| File operations         | `file push`, `file app push` (write to the device)                   |
+| Device settings         | `device set *`, `reliability always-finish`, `reliability compile`   |
+| Stress on a process     | `reliability oom-adj`, `trim-memory`, `sigquit`                      |
+| Task scripts            | `task run` with a step that would need confirmation on its own       |
 | Form submissions        | Tapping a submit/confirm button that triggers an irreversible action |
 
 ### When Confirmation Is NOT Needed
@@ -155,14 +161,15 @@ When the agent decides to tap a button autonomously, classify the label:
 
 **Low-risk (no confirmation needed):**
 
-- "OK", "Close", "Dismiss", "Cancel", "Allow", "Deny"
+- "Close", "Dismiss", "Cancel", "Deny"
 - "Next", "Continue", "Back", "Done", "Got it"
 - Tab names, menu items, navigation elements
 
 **Ambiguous (use context):**
 
 - "Confirm" — high-risk on payment/order screens, low-risk on permission dialogs
-- "Yes" — depends on what the dialog is asking
+- "OK", "Yes" — depends on what the dialog is asking
+- "Allow" — low-risk when the flow the user asked for needs the permission
 - "Apply" — depends on whether the change is reversible
 
 For ambiguous labels, check the surrounding context (activity name, dialog text, nearby elements) to
@@ -187,16 +194,16 @@ and cause unintended state changes.
 
 When the task is an inquiry, use only read-only methods in this order:
 
-1. **Compact snapshot (fresh generation)** — `ui snapshot` to inspect current labels, roles, and
-   state
+1. **Compact snapshot (fresh generation)** — `ui snapshot --format text` to inspect current labels,
+   roles, and state
 2. **Stabilize and re-snapshot** — `wait idle` then `ui snapshot` again to reduce transient render
    misses
 3. **Full hierarchy snapshot** — `ui snapshot --full` to include non-interactive nodes and nested
    labels
 4. **Raw XML snapshot (framework diagnostics)** — `ui snapshot --raw` when Compose/Litho/WebView
    semantics remain unclear in full mode
-5. **Screenshot analysis** — `ui screenshot` (or artifact screenshot) for visual confirmation of
-   icons/layout text that may be pruned in compact mode
+5. **Screenshot analysis** — `ui screenshot <session_id>` for visual confirmation of icons and of
+   text that is drawn as an image
 6. **Scroll to reveal** — `action scroll` (read-only) and then repeat steps 1-5 for off-screen
    content
 7. **Ask the user** — if unresolved, report what was observed at each mode and ask for guidance

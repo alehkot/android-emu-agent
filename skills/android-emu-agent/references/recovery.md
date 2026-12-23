@@ -19,63 +19,62 @@ limits below are exhausted, stop at Level 3 and ask the user for direction.
 
 ## When to Trigger
 
-| Error Code          | Start At | Notes                                             |
-| ------------------- | -------- | ------------------------------------------------- |
-| `ERR_STALE_REF`     | Level 1  | Ref expired; daemon may heal it, then re-snapshot |
-| `ERR_NOT_FOUND`     | Level 1  | Element missing from current hierarchy            |
-| `ERR_BLOCKED_INPUT` | Level 1  | Dialog or keyboard blocking; dismiss first        |
-| `ERR_ACTION_FAILED` | Level 1  | Action dispatched but did not succeed             |
-| `ERR_TIMEOUT`       | Level 2  | Wait condition never met; needs visual check      |
-| `ERR_NO_LOCATOR`    | Level 2  | No locator strategy resolved; deeper analysis     |
+| Error Code               | Start At | Notes                                                      |
+| ------------------------ | -------- | ---------------------------------------------------------- |
+| `ERR_STALE_REF`          | Level 1  | The element of an older snapshot is no longer there        |
+| `ERR_NOT_FOUND`          | Level 1  | The element is not on the screen as the snapshot showed it |
+| `ERR_AMBIGUOUS_SELECTOR` | Level 1  | Several elements match; use the `^ref` of the one you mean |
+| `ERR_NOT_EDITABLE`       | Level 1  | Not a text field; use an element with role `textfield`     |
+| `ERR_ACTION_FAILED`      | Level 1  | The device refused the action                              |
+| `ERR_TIMEOUT`            | Level 2  | Wait condition never met; needs visual check               |
 
-Not recoverable (stop and report):
+With the first four, nothing was pressed or typed. `done` with a `warning` is not a failure: go on
+to verify the result.
 
-- `ERR_DEVICE_OFFLINE` — device disconnected, no recovery possible
-- `ERR_SESSION_EXPIRED` — session timed out, must create a new one
-- `ERR_DAEMON_OFFLINE` — daemon not running, must restart
+Stop and report instead of retrying:
+
+- `ERR_DEVICE_OFFLINE` — the device is disconnected or does not respond
+- `ERR_SESSION_EXPIRED` — the session no longer exists; start a new one
+- `ERR_DAEMON_OFFLINE`, `ERR_DAEMON_TIMEOUT` — the command may have run all the same. Check its
+  effect before you repeat it, or "Pay" could be pressed twice.
 
 ## Level 1: Re-snapshot Recovery (Automatic)
 
 Cost: low. Two CLI calls at most.
 
-1. Check whether the failing response already returned a stale-ref healing `warning`
 1. `wait idle` for UI to settle (timeout 3-5 s)
 1. Take a fresh `ui snapshot`
 1. Search for the target element by its characteristics (text, description, role, resource_id)
 1. If found under a new `^ref` → retry the original action with the new ref
-1. If a blocker is detected (dialog, overlay, keyboard) → handle the blocker first, re-snapshot,
-   retry
-1. If the target exists but is disabled (`state.enabled = false`) → `wait idle` once more, then
-   re-snapshot
+1. If a blocker is detected (`dialogs=`, `keyboard=visible`, an overlay) → handle the blocker first,
+   re-snapshot, retry
+1. If the target is `disabled` → `wait idle` once more, then re-snapshot
 
 Max attempts: **2** (initial attempt + 1 retry). If both fail → escalate to Level 2.
 
 ```bash
 # Level 1 example
 android-emu-agent wait idle <session_id> --timeout-ms 5000
-android-emu-agent ui snapshot <session_id>
+android-emu-agent ui snapshot <session_id> --format text
 # Find target again by text/desc/role, get new ^ref
 android-emu-agent action tap <session_id> ^<new_ref>
 ```
-
-If the original action succeeded with a warning rather than returning `ERR_STALE_REF`, skip straight
-to the verification step and refresh refs before the next action.
 
 ## Level 2: Visual / Screenshot Recovery (Automatic)
 
 Cost: medium. Screenshot + full snapshot + corrective action.
 
-1. `artifact screenshot --pull` for visual analysis
+1. `ui screenshot` for visual analysis; it prints the path of the image
 1. `ui snapshot --full` to see all elements (including non-interactive)
 1. Analyze the combined evidence to determine root cause:
 
-| Diagnosis             | Corrective Action                                              |
-| --------------------- | -------------------------------------------------------------- |
-| Element off-screen    | Scroll in the appropriate direction, re-snapshot               |
-| Element behind dialog | Dismiss the dialog (tap dismiss / back), re-snapshot           |
-| Wrong activity        | Navigate back or launch correct activity, re-snapshot          |
-| Inside WebView        | Use coordinate-based action or alternate strategy, re-snapshot |
-| App in error state    | Handle error (dismiss, retry, reset), re-snapshot              |
+| Diagnosis             | Corrective Action                                     |
+| --------------------- | ----------------------------------------------------- |
+| Element off-screen    | Scroll in the appropriate direction, re-snapshot      |
+| Element behind dialog | Dismiss the dialog (tap dismiss / back), re-snapshot  |
+| Wrong activity        | Navigate back or launch correct activity, re-snapshot |
+| Drawn as an image     | Tap by position with `coords:x,y` from the screenshot |
+| App in error state    | Dismiss the error or retry, re-snapshot               |
 
 1. After corrective action, take a fresh snapshot and retry the original action
 
@@ -86,12 +85,12 @@ Max corrective actions: **3**. If the target is still unreachable → escalate t
 
 ```bash
 # Level 2 example
-android-emu-agent artifact screenshot <session_id> --pull --output ./debug.png
-android-emu-agent ui snapshot <session_id> --full
+android-emu-agent ui screenshot <session_id>
+android-emu-agent ui snapshot <session_id> --full --format text
 # Analyze: element is below the fold → scroll
 android-emu-agent action scroll down -s <session_id>
 android-emu-agent wait idle <session_id>
-android-emu-agent ui snapshot <session_id>
+android-emu-agent ui snapshot <session_id> --format text
 # Find target, retry action
 android-emu-agent action tap <session_id> ^<new_ref>
 ```

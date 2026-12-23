@@ -14,13 +14,12 @@ archives, capability-guided selector planning, intent preflight, and evidence bu
 
 - Example 0: Boot an AVD and Restore a Known State
 - Example 1: Launch App and Handle Permissions
-- Example 2: Login Flow
-- Example 3: Navigate and Interact with Settings
-- Example 4: Scroll to Find and Tap Element
-- Example 5: Handle App Crash and Recover
-- Example 6: Complete E2E Test Flow
-- Example 7: Action Failure Recovery Escalation
-- Example 8: Run an `.aea` Task Script
+- Example 2: Navigate and Interact with Settings
+- Example 3: Scroll to Find and Tap Element
+- Example 4: Handle App Crash and Recover
+- Example 5: Complete E2E Test Flow
+- Example 6: Action Failure Recovery Escalation
+- Example 7: Run an `.aea` Task Script
 
 ## Example 0: Boot an AVD and Restore a Known State
 
@@ -59,20 +58,19 @@ android-emu-agent app launch s-abc123 com.example.camera.app
 android-emu-agent wait idle s-abc123 --timeout-ms 5000
 
 # 3. Take snapshot - might show permission dialog
-android-emu-agent ui snapshot s-abc123
-# context.package = "com.google.android.permissioncontroller"
-# ^g1a1 = "While using the app"
-# ^g1a2 = "Only this time"
-# ^g1a3 = "Don't allow"
+android-emu-agent ui snapshot s-abc123 --format text
+# app=com.google.android.permissioncontroller/… dialogs=runtime_permission
+# ^g1a8 button 'While using the app'
+# ^g1a9 button 'Only this time'
+# ^g1a10 button 'Don’t allow'
 
 # 4. Grant permission
-android-emu-agent action tap s-abc123 ^g1a1
+android-emu-agent action tap s-abc123 ^g1a8
 android-emu-agent wait idle s-abc123
 
 # 5. Verify permission granted and app is ready
-android-emu-agent ui snapshot s-abc123
-# context.package = "com.example.camera.app"
-# context.activity = ".MainActivity"
+android-emu-agent ui snapshot s-abc123 --format text
+# app=com.example.camera.app/.MainActivity
 ```
 
 For setup-heavy tests where the permission dialog itself is not under test, grant the runtime
@@ -84,120 +82,84 @@ android-emu-agent app launch s-abc123 com.example.camera.app
 android-emu-agent wait idle s-abc123 --timeout-ms 5000
 ```
 
-## Example 2: Login Flow
-
-Goal: Log into an app with email and password.
-
-Patterns used: login flow (`references/ui-automation-patterns.md > Login and Authentication Flows`).
-
-```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a1 = "Email" text field
-# ^g1a2 = "Password" text field
-# ^g1a3 = "Sign In" button
-
-# Enter email
-android-emu-agent action tap s-abc123 ^g1a1
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action set-text s-abc123 ^g1a1 "user@example.com"
-
-# Enter password
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action tap s-abc123 ^g1a2
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action set-text s-abc123 ^g1a2 "mySecurePassword123"
-
-# Dismiss keyboard
-android-emu-agent action back s-abc123
-
-# Submit login
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action tap s-abc123 ^g1a3
-
-# Wait for success
-android-emu-agent wait activity s-abc123 "HomeActivity" --timeout-ms 15000
-
-# Verify logged in
-android-emu-agent ui snapshot s-abc123
-# context.activity = ".HomeActivity"
-```
-
-## Example 3: Navigate and Interact with Settings
+## Example 2: Navigate and Interact with Settings
 
 Goal: Open navigation drawer, go to settings, and toggle a setting.
 
 ```bash
 # Open navigation drawer
-android-emu-agent ui snapshot s-abc123
+android-emu-agent ui snapshot s-abc123 --format text
 # ^g1a1 = hamburger menu icon (desc: "Open navigation drawer")
 
 android-emu-agent action tap s-abc123 ^g1a1
 android-emu-agent wait idle s-abc123
 
 # Navigate to Settings
-android-emu-agent ui snapshot s-abc123
-# ^g1a7 = "Settings"
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g2a7 = "Settings"
 
-android-emu-agent action tap s-abc123 ^g1a7
+android-emu-agent action tap s-abc123 ^g2a7
 android-emu-agent wait activity s-abc123 "SettingsActivity" --timeout-ms 5000
 
 # Toggle a setting
-android-emu-agent ui snapshot s-abc123
-# ^g1a2 = "Dark Mode" switch, state: { checked: false }
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g3a2 switch 'Dark Mode'
 
-android-emu-agent action tap s-abc123 ^g1a2
+android-emu-agent action tap s-abc123 ^g3a2
 android-emu-agent wait idle s-abc123
 
 # Verify
-android-emu-agent ui snapshot s-abc123
-# ^g1a2 state: { checked: true }
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g4a2 switch 'Dark Mode' checked
 ```
 
-## Example 4: Scroll to Find and Tap Element
+## Example 3: Scroll to Find and Tap Element
 
 Goal: Find "Privacy Policy" in a long settings list.
 
 ```bash
-android-emu-agent ui snapshot s-abc123
+android-emu-agent ui snapshot s-abc123 --format text
 # "Privacy Policy" not visible
 
 android-emu-agent action scroll down -s s-abc123
 android-emu-agent wait idle s-abc123
-android-emu-agent ui snapshot s-abc123
+android-emu-agent ui snapshot s-abc123 --format text
 
 android-emu-agent action scroll down -s s-abc123
 android-emu-agent wait idle s-abc123
-android-emu-agent ui snapshot s-abc123
-# ^g1a8 = "Privacy Policy"
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g3a8 = "Privacy Policy"
 
-android-emu-agent action tap s-abc123 ^g1a8
+android-emu-agent action tap s-abc123 ^g3a8
 android-emu-agent wait idle s-abc123
 ```
 
-## Example 5: Handle App Crash and Recover
+## Example 4: Handle App Crash and Recover
 
-Goal: Detect and recover from an app crash.
+Goal: Detect an app crash, save its stack trace, and start the app again.
 
 ```bash
 android-emu-agent action tap s-abc123 ^g1a5
-android-emu-agent wait idle s-abc123 --timeout-ms 3000
+android-emu-agent ui snapshot s-abc123 --format text
+# dialogs=crash
+# ^g2a1 text 'MyApp keeps stopping'
+# ^g2a3 button 'Close app'
 
-android-emu-agent ui snapshot s-abc123
-# context.package = "android"
-# Text: "MyApp has stopped"
-# ^g1a1 = "Close app"
+# Save the stack trace before anything else; the command prints the path of the log
+android-emu-agent artifact logs s-abc123 --app com.example.myapp --type errors
 
-android-emu-agent action tap s-abc123 ^g1a1
-android-emu-agent wait idle s-abc123
-
+android-emu-agent action tap s-abc123 ^g2a3
 android-emu-agent app launch s-abc123 com.example.myapp
 android-emu-agent wait activity s-abc123 "MainActivity" --timeout-ms 10000
 
-android-emu-agent ui snapshot s-abc123
-# context.package = "com.example.myapp"
+android-emu-agent ui snapshot s-abc123 --format text
+# app=com.example.myapp/.MainActivity
 ```
 
-## Example 6: Complete E2E Test Flow
+A crash does not always show a dialog. If another app or the home screen is in front after an
+action, check `reliability exit-info com.example.myapp --session s-abc123`.
+
+## Example 5: Complete E2E Test Flow
 
 Goal: Full end-to-end test - launch app, skip onboarding, login, verify home screen.
 
@@ -213,39 +175,32 @@ android-emu-agent app reset s-test01 com.example.app
 android-emu-agent app launch s-test01 com.example.app
 android-emu-agent wait idle s-test01 --timeout-ms 10000
 
-android-emu-agent ui snapshot s-test01
+android-emu-agent ui snapshot s-test01 --format text
 # ^g1a1 = "Skip"
 
 android-emu-agent action tap s-test01 ^g1a1
 android-emu-agent wait idle s-test01
 
-android-emu-agent ui snapshot s-test01
-# ^g1a2 = "Email", ^g1a3 = "Password", ^g1a4 = "Login"
+android-emu-agent ui snapshot s-test01 --format text
+# ^g2a2 = "Email", ^g2a3 = "Password", ^g2a4 = "Login"
 
-android-emu-agent action tap s-test01 ^g1a2
-android-emu-agent ui snapshot s-test01
-android-emu-agent action set-text s-test01 ^g1a2 "test@example.com"
+android-emu-agent action set-text s-test01 ^g2a2 "test@example.com"
+android-emu-agent action set-text s-test01 ^g2a3 "testPassword123"
+android-emu-agent ui snapshot s-test01 --format text
+# ^g3a4 = "Login"
 
-android-emu-agent ui snapshot s-test01
-android-emu-agent action tap s-test01 ^g1a3
-android-emu-agent ui snapshot s-test01
-android-emu-agent action set-text s-test01 ^g1a3 "testPassword123"
-
-android-emu-agent action back s-test01
-android-emu-agent ui snapshot s-test01
-android-emu-agent action tap s-test01 ^g1a4
+android-emu-agent action tap s-test01 ^g3a4
 
 android-emu-agent wait activity s-test01 "HomeActivity" --timeout-ms 15000
 
-android-emu-agent ui snapshot s-test01
-# context.package = "com.example.app"
-# context.activity = ".HomeActivity"
+android-emu-agent ui snapshot s-test01 --format text
+# app=com.example.app/.HomeActivity
 
-android-emu-agent artifact screenshot s-test01 --pull --output ./artifacts/
+android-emu-agent ui screenshot s-test01 --pull --output ./artifacts/
 android-emu-agent session stop s-test01
 ```
 
-## Example 7: Action Failure Recovery Escalation
+## Example 6: Action Failure Recovery Escalation
 
 Goal: Tap "Confirm Purchase" but the action fails. Recover through Level 1 then Level 2.
 
@@ -253,12 +208,12 @@ For the full recovery protocol (limits, decision flowchart), see `references/rec
 
 ```bash
 # Observe
-android-emu-agent ui snapshot s-abc123
+android-emu-agent ui snapshot s-abc123 --format text
 # ^g1a5 = "Confirm Purchase" button
 
-# Act — stale ref may fail or auto-heal with a warning
+# Act — the screen has changed in the meantime
 android-emu-agent action tap s-abc123 ^g1a5
-# Possible result: status=done with warning about stale ref healing
+# ERR_NOT_FOUND
 
 # --- Level 1: Re-snapshot Recovery ---
 
@@ -266,37 +221,37 @@ android-emu-agent action tap s-abc123 ^g1a5
 android-emu-agent wait idle s-abc123 --timeout-ms 5000
 
 # Fresh snapshot to continue with reliable refs
-android-emu-agent ui snapshot s-abc123
+android-emu-agent ui snapshot s-abc123 --format text
 # "Confirm Purchase" not visible in snapshot — Level 1 cannot resolve
 
 # --- Level 2: Visual / Screenshot Recovery ---
 
-# Capture screenshot for visual analysis
-android-emu-agent artifact screenshot s-abc123 --pull --output ./debug-purchase.png
+# Capture screenshot for visual analysis; the command prints its path
+android-emu-agent ui screenshot s-abc123
 # Screenshot reveals "Confirm Purchase" is below the fold
 
 # Full snapshot to confirm
-android-emu-agent ui snapshot s-abc123 --full
-# Scrollable container detected
+android-emu-agent ui snapshot s-abc123 --full --format text
+# ^g3a12 scrollable
 
 # Corrective action: scroll down
 android-emu-agent action scroll down -s s-abc123
 android-emu-agent wait idle s-abc123
 
 # Re-snapshot — target found
-android-emu-agent ui snapshot s-abc123
-# ^g1a3 = "Confirm Purchase"
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g4a3 = "Confirm Purchase"
 
 # Retry action — success
-android-emu-agent action tap s-abc123 ^g1a3
+android-emu-agent action tap s-abc123 ^g4a3
 android-emu-agent wait idle s-abc123
 
 # Verify
-android-emu-agent ui snapshot s-abc123
-# context.activity = ".OrderConfirmationActivity"
+android-emu-agent ui snapshot s-abc123 --format text
+# app=com.example.app/.OrderConfirmationActivity
 ```
 
-## Example 8: Run an `.aea` Task Script
+## Example 7: Run an `.aea` Task Script
 
 Goal: Validate a human-editable task script, then run it against an active session.
 

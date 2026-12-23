@@ -3,13 +3,8 @@
 > **Read this file when** the app crashed, froze (ANR), was killed in the background, or has a
 > performance regression. Start with the Triage Decision Tree below.
 
-Use these commands when diagnosing crashes, ANRs, silent process death, or performance issues. All
-reliability commands accept **either** `--device <serial>` **or** `--session <session_id>`.
-
-Start with `reliability profile <package>` when you need a compact app health snapshot. It combines
-process/OOM state, memory headline counters, rendering/jank stats, background restrictions, recent
-exit-info presence, and filtered ActivityManager events. Add `--raw` only when you need the raw
-dumps in the JSON payload.
+All reliability commands accept **either** `--device <serial>` **or** `--session <session_id>`.
+`✓ Done (no output)` means that nothing matched.
 
 ## Contents
 
@@ -28,22 +23,22 @@ Start here when something goes wrong. Follow the path that matches your symptom:
 What happened?
   │
   ├─ App crashed or was killed
-  │    1. profile    → compact health snapshot across process/memory/gfx/events
-  │    2. exit-info  → get the exit reason (Android 11+)
-  │    3. events     → see the timeline of process deaths
-  │    4. dropbox    → get crash stack traces
+  │    1. exit-info  → get the exit reason (Android 11+)
+  │    2. artifact logs --app → stack trace of a recent crash
+  │    3. dropbox    → stack traces of older crashes
+  │    4. events     → see the timeline of process deaths
   │    5. bugreport  → full system capture (if above is insufficient)
   │
   ├─ App froze (ANR)
   │    1. last-anr   → quick ANR summary
   │    2. events     → confirm ANR in timeline
-  │    3. sigquit    → force thread dump (root/emulator) to see blocked threads
-  │    4. pull anr   → pull /data/anr traces (root/emulator)
+  │    3. dropbox    → cause and thread stacks (data_app_anr entries)
+  │    4. sigquit, then pull anr → fresh thread dump of a hanging app (root)
   │
   ├─ App killed in background
   │    1. exit-info  → check for OOM or system-initiated kills
   │    2. background → check background restrictions
-  │    3. process    → check current oom_adj and process state
+  │    3. process    → check the current OOM score and process state
   │
   ├─ Performance regression (jank, slow start)
   │    1. profile    → compact process/memory/gfx/event snapshot
@@ -72,11 +67,39 @@ Shows why the system killed the app. Available on Android 11+.
 android-emu-agent reliability exit-info com.example.app --device emulator-5554
 ```
 
-**Output interpretation:** Look for `reason` field — common values: `REASON_CRASH` (unhandled
-exception), `REASON_ANR` (main thread blocked), `REASON_LOW_MEMORY` (OOM kill),
-`REASON_USER_REQUESTED` (force-stop). The `description` field contains the exception or ANR cause.
+**Output interpretation:** The newest exit comes first. Look at `reason`:
 
-### Step 2: ActivityManager Events
+| Reason                     | Meaning                                                      |
+| -------------------------- | ------------------------------------------------------------ |
+| `4 (APP CRASH(EXCEPTION))` | Unhandled exception; the stack trace is not here, see step 2 |
+| `5 (APP CRASH(NATIVE))`    | Crash in native code                                         |
+| `6 (ANR)`                  | The main thread was blocked; `description` has the cause     |
+| `3 (LOW_MEMORY)`           | Killed to free memory                                        |
+| `10 (USER REQUESTED)`      | Stopped, for example by `app force-stop`                     |
+
+### Step 2: Stack Trace of a Recent Crash
+
+```bash
+android-emu-agent artifact logs <session_id> --app com.example.app --type errors
+```
+
+The command prints the path of the saved log. Look for `FATAL EXCEPTION`, the `Caused by:` lines,
+and the first stack line in the app's own package.
+
+### Step 3: DropBoxManager Crash Logs
+
+Persistent crash and ANR stack traces that survive a restart of the app or the device.
+
+```bash
+android-emu-agent reliability dropbox list --device emulator-5554 --package com.example.app
+android-emu-agent reliability dropbox print "2026-01-15 14:30:00" --device emulator-5554
+```
+
+`print` takes the time of one entry from the list. With a tag, it prints every entry of that kind,
+also those of other apps: `data_app_crash` (exceptions), `data_app_native_crash`, `data_app_anr`
+(cause and thread stacks).
+
+### Step 4: ActivityManager Events
 
 Timeline of process starts, deaths, and ANRs from the system events buffer.
 
@@ -95,36 +118,19 @@ android-emu-agent reliability events --device emulator-5554 --since 100
 **Output interpretation:** Look for `am_proc_died` entries (process killed), `am_anr` (ANR trigger),
 `am_crash` (crash). Timestamps show the sequence of events.
 
-### Step 3: DropBoxManager Crash Logs
+### Step 5: System Bugreport
 
-Persistent crash and ANR stack traces that survive process death.
-
-```bash
-android-emu-agent reliability dropbox list --device emulator-5554 --package com.example.app
-android-emu-agent reliability dropbox print data_app_crash --device emulator-5554
-android-emu-agent reliability dropbox print data_app_anr --device emulator-5554
-```
-
-**Output interpretation:** `data_app_crash` entries contain Java stack traces. `data_app_anr`
-entries contain the ANR reason and main thread stack.
-
-### Step 4: System Bugreport
-
-Full system capture including `/data/anr`, `/data/tombstones`, and all system logs. Use when steps
-1-3 don't provide enough context.
+Full system capture including `/data/anr`, `/data/tombstones`, and all system logs. It takes
+minutes, so use it only when the steps above do not provide enough context.
 
 ```bash
-android-emu-agent reliability bugreport --device emulator-5554
-# Zip saved to ~/.android-emu-agent/artifacts/reliability
+android-emu-agent reliability bugreport --device emulator-5554 --output checkout-crash.zip
 ```
 
-Use `--output` to control destination:
+`--output` is a file name without a folder. The file is saved in
+`~/.android-emu-agent/artifacts/reliability`.
 
-```bash
-android-emu-agent reliability bugreport --device emulator-5554 --output ./bugreport.zip
-```
-
-### Step 5: Last ANR Summary
+### Last ANR Summary
 
 Quick check for the most recent ANR without pulling full traces.
 
@@ -140,12 +146,12 @@ Check if the app is being restricted or killed by system policies.
 # Background restrictions (battery optimization, app standby bucket)
 android-emu-agent reliability background com.example.app --device emulator-5554
 
-# Live process snapshot (exact pid, oom_adj score, selected /proc status fields)
+# Live process snapshot (exact pid, OOM score, selected /proc status fields)
 android-emu-agent reliability process com.example.app --device emulator-5554
 ```
 
-**Output interpretation for `process`:** `oom_adj` near 0 = foreground (safe). Higher values (e.g.,
-900+) = cached/background (system may kill). `state` shows current scheduling state.
+**Output interpretation for `process`:** `OOM_SCORE_ADJ` 0 = foreground (safe). 900 and more =
+cached in the background (the system may kill it at any time).
 
 ## Performance Diagnostics
 
@@ -183,8 +189,8 @@ percentage shows overall smoothness.
 ### Native Performance Artifacts
 
 Use bounded captures when profile/gfxinfo identifies a regression but you need timeline or CPU
-evidence. These commands write local artifacts under `~/.android-emu-agent/artifacts/reliability`
-unless `--output` is provided.
+evidence. These commands save their files in `~/.android-emu-agent/artifacts/reliability` and print
+the path; `--output` sets only the file name.
 
 ```bash
 # System/app timeline trace
@@ -200,13 +206,14 @@ android-emu-agent reliability screenrecord --session s-abc123 --duration 10
 Keep durations short and repeatable. Use `--categories` on `perfetto` only when you know which data
 sources you need; the default captures common scheduling, graphics, input, and runtime categories.
 
-Without root, `simpleperf` records from inside the app, so the app must be debuggable or
-profileable. On emulators it samples `cpu-clock`, because they have no hardware counters.
+With root, `simpleperf` profiles any app. Without root, the app must be debuggable or profileable.
+On emulators it samples `cpu-clock`, because they have no hardware counters.
 
 ### ART Compilation Mode
 
-Use `--mode reset` to clear compiled code (simulates cold-start / unoptimized path). Use
-`--mode speed` to force full ahead-of-time compilation (simulates optimized path).
+Use `--mode reset` to clear compiled code (simulates cold-start / unoptimized path; needs root
+before Android 14). Use `--mode speed` to force full ahead-of-time compilation (simulates optimized
+path).
 
 ```bash
 android-emu-agent reliability compile com.example.app --device emulator-5554 --mode reset
@@ -225,12 +232,14 @@ android-emu-agent reliability pull tombstones --device emulator-5554
 android-emu-agent reliability pull dropbox --device emulator-5554
 ```
 
-### Force Thread Dump (SIGQUIT)
+### Force Thread Dump (SIGQUIT, Root Required)
 
-Use when the app is frozen/hung to capture what all threads are doing.
+Use when the app is frozen/hung to capture what all threads are doing. The app keeps running and
+writes the stacks of its threads to `/data/anr`; fetch them with `pull anr`.
 
 ```bash
 android-emu-agent reliability sigquit com.example.app --device emulator-5554
+android-emu-agent reliability pull anr --device emulator-5554
 ```
 
 ### Memory Pressure Simulation
@@ -238,7 +247,7 @@ android-emu-agent reliability sigquit com.example.app --device emulator-5554
 Use to test how the app handles low-memory conditions.
 
 ```bash
-# Raise oom_adj to make the system more likely to kill the app
+# Raise the OOM score to make the system more likely to kill the app (root)
 android-emu-agent reliability oom-adj com.example.app --device emulator-5554 --score 1000
 
 # Trigger the app's onTrimMemory callback at a specific level

@@ -87,6 +87,17 @@ def test_urls_containing_repository_paths_are_allowed(tmp_path: Path) -> None:
     assert validate_skills(tmp_path) == []
 
 
+def test_ref_from_an_earlier_snapshot_is_rejected(tmp_path: Path) -> None:
+    """Agents copy the examples, and a snapshot makes the refs before it stale."""
+    snapshot = "android-emu-agent ui snapshot s-1\n"
+    tap = "android-emu-agent action tap s-1 ^g1a1\n"
+    example = f"```bash\n{snapshot}{tap}{snapshot}{tap}```\n"
+    _write_skill(tmp_path, reference_body=example)
+    errors = validate_skills(tmp_path)
+    assert len(errors) == 1
+    assert "guide.md:9: '^g1a1'" in errors[0]
+
+
 def test_real_bundled_skill_is_valid() -> None:
     """The shipped skill must satisfy every rule."""
     repo_root = Path(__file__).resolve().parents[2]

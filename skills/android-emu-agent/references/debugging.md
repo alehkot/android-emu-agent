@@ -1,203 +1,193 @@
 # Debugging Workflows
 
-> **Read this file when** you need to investigate runtime behavior, crashes, or incorrect app state
-> using the debugger.
+> **Read this file when** logs and exit reasons do not explain a crash or a wrong value and you need
+> to stop a debuggable app in its own code.
 
-Use debugging commands when UI-level signals are not enough to explain behavior. The debugger is
-most useful for state validation, breakpoint-driven tracing, and crash root-cause analysis.
+`references/command-reference.md > Debug` lists all commands and options.
 
 ## Contents
 
-- Decision Tree
-- OAV Integration
-- Deferred Breakpoints
-- Conditional Breakpoints and Logpoints
+- Choose an Approach
+- Attach and Resume
+- Breakpoints
+- Logpoints
 - Exception Breakpoints
-- Event Types to Watch
-- Deobfuscation Mapping
-- Token Budget Controls
-- Coroutine Tip
-- ANR Safety
-- JDK Requirement
-- End-to-End Flow
+- Events
+- Read State at a Stop
+- Step Through Code
+- UI Commands While the Main Thread Is Stopped
+- Obfuscated Builds
+- Debugger Errors
+- Startup and Crash Walkthrough
 
-## Decision Tree
+## Choose an Approach
 
-```text
-What are you investigating?
-  │
-  ├─ App crashed or process died
-  │    1. reliability exit-info <package> --session <id>|--device <serial>
-  │    2. If exit-info/logs are not enough: app launch ... --wait-debugger
-  │    3. debug attach --session <id> --package <package>
-  │    4. debug break-exception set --session <id> --class '*' --no-caught --uncaught
-  │    5. debug resume, then debug events for exception_hit
-  │
-  ├─ Incorrect state / wrong behavior with app still running
-  │    1. debug attach --session <id> --package <package>
-  │    2. debug break set <class> <line> --session <id> [--condition <expr>]
-  │    3. debug resume, debug events, debug inspect
-  │
-  └─ Need to trace execution flow
-       1. debug stack --session <id>
-       2. debug step-over / debug step-into / debug step-out
-       3. debug inspect / debug eval on each stop
+| Situation                             | Approach                                                                                                                         |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| The app crashed or its process died   | Triage with `references/reliability.md` first. If the stack trace is not enough: exception breakpoint, see the walkthrough below |
+| A value or a branch is wrong          | Attach, set a breakpoint, repeat the UI action, inspect                                                                          |
+| The problem is in code run at startup | Launch with `--wait-debugger`, attach with `--keep-suspended`                                                                    |
+| You need values over many hits        | Logpoint; the app keeps running                                                                                                  |
+
+## Attach and Resume
+
+`debug attach` needs a debuggable build and lets a running app go on. One app takes one debugger, so
+Android Studio must not be attached.
+
+To stop in code that runs at startup, hold the app until your breakpoints are set:
+
+```bash
+android-emu-agent app launch <session_id> com.example.app --wait-debugger
+android-emu-agent debug attach --session <session_id> --package com.example.app --keep-suspended
 ```
 
-## OAV Integration
+Without `--keep-suspended` the app starts running as soon as you attach. `debug resume` continues
+everything the debugger stopped; with `--thread <name>` only that thread. `debug detach` removes all
+breakpoints and lets the app run.
 
-Debugger commands follow the same observe-act-verify rhythm as UI automation:
+## Breakpoints
 
-- `debug observe`: Observe (current app + latest UI refs + debugger status/events/logpoints/stack).
-- `debug step-over`: Act + Observe (returns new state atomically).
-- `debug inspect`: Observe (bounded inspection).
-- `debug break set`: Act + Verify (confirmation or pending state).
+```bash
+android-emu-agent debug break set com.example.app.CartActivity 42 --session <session_id>
+android-emu-agent debug break set 'com.example.app.CartActivity*' 57 --session <session_id>
+android-emu-agent debug break set com.example.app.CartActivity 42 --session <session_id> --condition 'this.cart.total > 100 && user != null'
+```
 
-This allows safe interleaving of UI and debugger operations in one session.
+- **Class pattern.** Code in a lambda, an inner class, or a coroutine can be compiled into a class
+  of its own. If the line has no code in the class itself, use `<class>*`. Avoid broad patterns such
+  as `com.example.*`: they slow the app down.
+- **`status=pending`** means that the class is not loaded yet. The breakpoint becomes active when
+  the class loads.
+- **A line with a listener or lambda** stops twice: when the line creates the lambda and when the
+  lambda runs. `method` tells which: a name with `lambda` or `invoke` is the second one.
+- **Conditions** use local variables, parameters, and `this`. A field needs `this.`: write
+  `this.attempts > 3`, not `attempts > 3`. Allowed are `!`, `&&`, `||`, `==`, `!=`, `>`, `>=`, `<`,
+  `<=`, parentheses, numbers, strings, `true`, `false`, and `null`, but no method calls.
 
-`debug observe --session <id> --json` is the preferred first debugger read for agents. It is
-non-destructive by default because it peeks queued events and buffered logpoint hits without
-draining them; add `--drain-events` only when you intentionally want to consume the queue. A drain
-consumes only the events it returns (the newest `--event-limit`); if `buffer_count` is still
-nonzero, older events remain queued.
+## Logpoints
 
-`debug status` reports `unresponsive` when cached attachment metadata exists but the bridge process
-is missing, stopped, or does not answer its bounded health check. Retry once, then detach and attach
-again; do not treat `unresponsive` as an attached debugger.
+A breakpoint with `--log-message` records a message at each hit and does not stop the app:
 
-If the daemon's pending attach or bridge-start operation is cancelled, it attempts to release the
-acquired ADB forward and bridge before propagating cancellation. In-flight ADB allocation or
-subprocess creation must finish first so cleanup can identify the resource; this is not an
-immediate-cancel deadline. Cancelling a health ping on an established debug session keeps that
-session attached. Stopping the CLI alone does not guarantee that the daemon request is cancelled.
-Each attach allocates a fresh local forward with rebinding disabled, so rollback cannot remove a
-pre-existing route used by another session or debugger.
-Attach calls for the same session wait for the earlier attempt to finish or clean up before starting.
+```bash
+android-emu-agent debug break set com.example.app.CartActivity 42 --session <session_id> --log-message 'hit {hitCount}: total={this.cart.total}' --capture-stack
+android-emu-agent debug break hits --session <session_id>
+```
 
-## Deferred Breakpoints
-
-`debug break set` may return `status=pending` when the class is not loaded yet. This is expected.
-The bridge subscribes to class-prepare events and resolves the breakpoint automatically when the
-class loads. Use `debug events` to watch for `breakpoint_resolved`, `breakpoint_invalid`, and
-`breakpoint_hit`. An invalid line on an already loaded exact class fails immediately; a deferred
-exact class breakpoint emits `breakpoint_invalid` if that class loads without executable code on the
-requested line. Exception breakpoints can also resolve lazily (`exception_breakpoint_resolved`).
-
-When launching with `app launch ... --wait-debugger`, attach with `--keep-suspended` if you need to
-set initial breakpoints before any code runs:
-
-- `debug attach --session <id> --package <package> --keep-suspended`
-- `debug break set ...`
-- `debug resume --session <id>`
-
-## Conditional Breakpoints and Logpoints
-
-Use `--condition` to suspend only when an expression is truthy:
-
-- Example:
-  `debug break set com.example.CheckoutViewModel 118 --session <id> --condition "cart.total > 10000"`
-- Supported syntax: value paths (`user.id`), literals (`null`, booleans, numbers, strings), boolean
-  operators (`!`, `&&`, `||`), comparisons (`==`, `!=`, `>`, `>=`, `<`, `<=`), and parentheses.
-- Malformed condition syntax is rejected at set time.
-- Truthy values stop execution; falsy values auto-resume.
-- If condition evaluation fails, no stop occurs; `debug events` reports
-  `breakpoint_condition_error`.
-
-Use `--log-message` for a non-suspending logpoint:
-
-- Example:
-  `debug break set com.example.CheckoutViewModel 118 --session <id> --log-message "hit={hitCount} total={cart.total}"`
-- Supports `{hitCount}` and expression placeholders such as `{user.id}`.
-- The app auto-resumes and `debug events` reports `logpoint_hit`.
-- Use `--capture-stack [--stack-max-frames <n>]` if each hit should include stack frames.
-- Query buffered logpoint history later with:
-  `debug break hits --session <id> [--breakpoint-id <id>] [--limit <n>]`.
-
-`--condition` and `--log-message` can be combined on the same breakpoint.
+`{hitCount}` counts the hits. Every other placeholder is a path as in `debug inspect`. Add
+`--condition` to record only some hits. `debug break hits` keeps the newest 2,000 hits, also after
+you have read them.
 
 ## Exception Breakpoints
 
-Use exception breakpoints when failures happen before or between normal breakpoints:
-
-- Catch all uncaught exceptions:
-  `debug break-exception set --session <id> --class '*' --no-caught --uncaught`
-- Catch a specific type:
-  `debug break-exception set --session <id> --class java.lang.NullPointerException --caught --uncaught`
-- List/remove: `debug break-exception list --session <id>`,
-  `debug break-exception remove <breakpoint_id> --session <id>`
-
-On hit, `debug events` returns `exception_hit` with throw/catch locations and stopped-frame data.
-
-## Event Types to Watch
-
-`debug events` can return mixed event types in one queue drain. Common ones:
-
-- `breakpoint_resolved`, `breakpoint_hit`
-- `breakpoint_invalid`
-- `breakpoint_condition_error`
-- `logpoint_hit`
-- `exception_breakpoint_resolved`, `exception_hit`
-- `vm_disconnected`
-- `bridge_disconnected` when the local debugger bridge exits unexpectedly
-
-## Deobfuscation Mapping
-
-Use the mapping file for the app build being debugged:
-
 ```bash
-android-emu-agent debug mapping load app/build/outputs/mapping/release/mapping.txt --session <id>
+android-emu-agent debug break-exception set --session <session_id> --class '*' --no-caught --uncaught
+android-emu-agent debug break-exception set --session <session_id> --class java.lang.IllegalStateException
 ```
 
-Relative paths are interpreted from the directory where you invoke the CLI, not where the daemon was
-started. `~` expands to your home directory. Absolute paths work unchanged. The bridge still checks
-that the file is readable; the CLI does not upload or copy it.
+- The first form stops where an exception is thrown that the app itself does not catch. Android
+  ignores a few of these, so the app can go on after `debug resume`.
+- Code of the app or its libraries that only passes an exception on also counts as a catch:
+  `finally`, `synchronized`, coroutines. If the app crashes without a stop, use the second form with
+  the class from the crash log.
+- A full class name also covers its subclasses. By default it stops whether or not the app catches
+  the exception.
+- A pattern with `*` is compared with the name of the thrown class itself. Combine `'*'` with
+  `--no-caught`: Android throws and catches many exceptions at every start.
 
-## Token Budget Controls
+## Events
 
-Debugger output is intentionally bounded:
+`debug events` returns the queued events (the newest 2,000 are kept) and removes them.
+`debug observe` shows them and keeps them, unless you add `--drain-events`.
 
-- `debug events` retains the newest 2,000 notifications per attached session.
-- `debug eval ...toString()` results and interpolated logpoint messages are capped at 16,000
-  characters and report `truncated=true` when shortened.
-- `debug stack` defaults to 10 frames. Use `--max-frames` to inspect deeper stacks.
-- `debug inspect` defaults to depth 1. Use `--depth` (1..3) to expand nested objects.
-- `debug threads` defaults to a bounded list. Use `--all` for broader output.
+| Event                                                  | Meaning                                                                                                       |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `breakpoint_hit`, `exception_hit`                      | A thread is stopped: see `location`, `method`, `thread`, `locals`                                             |
+| `logpoint_hit`                                         | A logpoint ran                                                                                                |
+| `breakpoint_resolved`, `exception_breakpoint_resolved` | The class has loaded and the breakpoint is active                                                             |
+| `breakpoint_invalid`                                   | The class has loaded, but the line has no code                                                                |
+| `breakpoint_condition_error`                           | The condition could not be evaluated, so the app did not stop                                                 |
+| `vm_disconnected`                                      | The app process ended (`reason`), or the device went away. A crashed app ends when its crash dialog is closed |
+| `bridge_disconnected`                                  | The debugger process on this computer ended: attach again                                                     |
 
-Start narrow, then increase bounds only when needed.
+## Read State at a Stop
 
-## Coroutine Tip
-
-If the stack trace is full of `kotlinx.coroutines`, use `debug step-out` until you see user code.
-Synthetic coroutine frames are auto-filtered but navigation still requires stepping out.
-
-## ANR Safety
-
-Do not leave the main thread suspended for more than 8 seconds. Long suspensions can trigger ANR or
-watchdog behavior. If you pause on `main`, inspect quickly and run `debug resume`.
-
-## JDK Requirement
-
-Debugger requires JDK 17+. If you see `ERR_JDK_NOT_FOUND`, guide the user to install it and ensure
-`java` is available via `PATH` or `JAVA_HOME`. `ERR_JDK_UNSUPPORTED` means the selected runtime is
-older than 17 or lacks the `jdk.jdi` module; point `JAVA_HOME` to a supported JDK.
-
-`debug ping <session-id>` is a transient health check before attachment. It stops the temporary
-bridge after responding; attached sessions keep their existing bridge.
-
-## End-to-End Flow
+Start with `debug observe --session <session_id> --json`: it returns the app, the stopped threads,
+the events, and the stack in one call.
 
 ```bash
-android-emu-agent app launch <session_id> com.example --wait-debugger
-android-emu-agent debug attach --session <session_id> --package com.example
-android-emu-agent debug break set com.example.LoginActivity 42 --session <session_id> --condition "attempts > 3"
-android-emu-agent debug break set com.example.LoginActivity 45 --session <session_id> --log-message "attempt={hitCount} user={username}" --capture-stack --stack-max-frames 8
+android-emu-agent debug inspect this.cart --session <session_id> --depth 2
+android-emu-agent debug inspect user --session <session_id> --frame 1
+android-emu-agent debug eval 'this.cart.toString()' --session <session_id>
+```
+
+- A path starts with a local variable, a parameter, `this`, or the id of an object you have seen
+  (`obj_3`). Ids are valid until the app continues.
+- `--frame 1` looks in the caller. `--depth` goes from 1 to 3. `eval` calls no method but
+  `toString()`.
+- `truncated=true` means that something was left out. Ask for a longer path rather than more depth.
+- Only the thread that reached the breakpoint stops. The commands use `main`; for another thread in
+  `suspended_threads`, add `--thread <name>`.
+
+## Step Through Code
+
+`debug step-over`, `debug step-into`, and `debug step-out` wait for the next stop and return its
+`location`, `method`, and `locals`.
+
+- `stopped_by` in the result: a breakpoint or exception stopped the thread before the step ended.
+- `status=timeout`: the thread is still running, for example in I/O or a loop. Check `debug events`,
+  then set a breakpoint further ahead.
+- Frames marked `coroutine_internal` are `kotlinx.coroutines` code. Step out until you reach the
+  app's own code.
+
+## UI Commands While the Main Thread Is Stopped
+
+A stopped `main` thread cannot draw or handle input. A snapshot then takes about 15 seconds and
+shows only the system bars. Run `debug resume` before you use `ui`, `action`, or `wait` commands.
+
+Keep stops of `main` short. Android can report the app as not responding after about 5 seconds, and
+results carry a `warning` after 8 seconds.
+
+## Obfuscated Builds
+
+Load the mapping file of the same build right after you attach, before you set breakpoints:
+
+```bash
+android-emu-agent debug mapping load app/build/outputs/mapping/release/mapping.txt --session <session_id>
+```
+
+Then use the original class and field names in patterns and paths. Results show them too.
+
+## Debugger Errors
+
+| Error                                      | What to do                                                                                          |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `ERR_JDK_NOT_FOUND`, `ERR_JDK_UNSUPPORTED` | Ask the user to install JDK 17 or newer and to set `JAVA_HOME` to it                                |
+| `ERR_APP_NOT_DEBUGGABLE`                   | Use a debug build                                                                                   |
+| `ERR_DEBUG_ATTACH_FAILED`                  | Another debugger is probably attached: close it, or restart the app                                 |
+| `ERR_VARIABLE_NOT_FOUND`                   | The message lists the names in the frame. Try `this.<name>` or `--frame 1`                          |
+| `ERR_BREAKPOINT_INVALID_LINE`              | Use a line with code, or the pattern `<class>*`                                                     |
+| `ERR_NOT_SUSPENDED`                        | The thread is running. Values can be read only at a stop                                            |
+| `ERR_VM_DISCONNECTED`                      | The app process ended. Find the reason with `reliability exit-info`, relaunch the app, attach again |
+| `status=unresponsive`                      | Repeat `debug status` once, then detach and attach again                                            |
+
+## Startup and Crash Walkthrough
+
+```bash
+# Hold the app at its start and set breakpoints
+android-emu-agent app launch <session_id> com.example.app --wait-debugger
+android-emu-agent debug attach --session <session_id> --package com.example.app --keep-suspended
+android-emu-agent debug break set com.example.app.LoginActivity 42 --session <session_id>
 android-emu-agent debug break-exception set --session <session_id> --class '*' --no-caught --uncaught
 android-emu-agent debug resume --session <session_id>
-android-emu-agent debug events --session <session_id>
+
+# Repeat until events contains breakpoint_hit or exception_hit
 android-emu-agent debug observe --session <session_id> --json
-android-emu-agent debug break hits --session <session_id> --limit 100
-android-emu-agent debug inspect savedInstanceState --session <session_id>
+
+# Look around, then let the app go on before you use UI commands
+android-emu-agent debug inspect this --session <session_id>
 android-emu-agent debug step-over --session <session_id>
-android-emu-agent ui snapshot <session_id>
 android-emu-agent debug resume --session <session_id>
+android-emu-agent ui snapshot <session_id> --format text
+
+android-emu-agent debug detach --session <session_id>
 ```

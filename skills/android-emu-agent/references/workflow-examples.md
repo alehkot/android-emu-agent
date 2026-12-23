@@ -9,7 +9,6 @@ These examples assume an active session named `s-abc123` and app package `com.ex
 
 ```bash
 android-emu-agent ui snapshot s-abc123 --format text
-android-emu-agent ui snapshot s-abc123 --full
 android-emu-agent ui ground s-abc123 --ref ^g1a1 --ref ^g1a4 --pull --output ./artifacts/grounding.json --json
 android-emu-agent ui screenshot s-abc123 --pull --output ./artifacts/screen.png --json
 ```

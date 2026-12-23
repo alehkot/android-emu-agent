@@ -29,19 +29,12 @@ layouts and modern frameworks such as Compose and Litho.
 4. Report the outcome: current package/activity or device state, actions taken, relevant artifacts,
    diagnostic IDs, and any unresolved blocker.
 
-## SDK CLI Prerequisites
-
-- For connected-device workflows, `adb` must be available.
-- For emulator lifecycle workflows, `emulator` should be available.
-- For creating or inspecting AVD definitions outside the agent, `avdmanager` is recommended.
-- The daemon resolves tools from `PATH` first, then standard Android SDK roots from
-  `ANDROID_SDK_ROOT` / `ANDROID_HOME`.
-
 ## Quick Start
 
 If `android-emu-agent` is not on `PATH`, install it first with `uv tool install android-emu-agent`
 (or `pipx install android-emu-agent`). See
-<https://alehkot.github.io/android-emu-agent/installation/>.
+<https://alehkot.github.io/android-emu-agent/installation/>. It needs `adb`, and `emulator` for the
+`emulator` commands: on `PATH`, or below `ANDROID_SDK_ROOT` / `ANDROID_HOME`.
 
 1. Start the daemon.
 
@@ -67,28 +60,27 @@ android-emu-agent emulator start <avd_name> --wait-boot
 
 ```bash
 android-emu-agent session start --device <serial>
-# Returns: session_id = s-abc123
+# Prints the session id, for example s-abc123
 ```
 
 1. Run the observe-act-verify loop.
 
 ```bash
 # Observe
-android-emu-agent ui snapshot <session_id>
+android-emu-agent ui snapshot <session_id> --format text
 
 # Act (one action)
 android-emu-agent action tap <session_id> ^g1a1
 
 # Verify
-android-emu-agent ui snapshot <session_id>
+android-emu-agent ui snapshot <session_id> --format text
 ```
 
-## Daemon Lifecycle (When and How to Start)
+`--format text` prints one line per element. The default JSON output holds the same elements in
+several times as many tokens; use it when a script reads the result.
 
-- Start the daemon before any device/session/ui/action/app/reliability/file commands.
-- The CLI can auto-start the daemon on first request, but start it explicitly for stable sessions.
-- Verify health with `android-emu-agent daemon status` before long runs.
-- Stop it when you are done with `android-emu-agent daemon stop`.
+Stop the daemon with `android-emu-agent daemon stop` when you are done. Sessions survive a restart
+of the daemon.
 
 ## Core Rules
 
@@ -102,13 +94,13 @@ android-emu-agent ui snapshot <session_id>
   emulator"), only ensure readiness (daemon up, device connected, session active). Do not tap,
   swipe, type, launch apps, or take any UI action until the user explicitly asks. See
   `references/behavioral-protocols.md` > Session Readiness Check.
-- One action per snapshot. Refs are generation-scoped: in `^g3a2`, `g3` is the snapshot generation
-  and `a2` is the element index. Always copy the complete ref from the latest snapshot.
-- Re-snapshot after any action or wait.
-- Verify state changes after each action.
+- Always copy the complete ref from the latest snapshot. In `^g3a2`, `g3` is the snapshot generation
+  and `a2` is the element index; every snapshot numbers the elements anew.
+- One action at a time. After an action that changes the screen, take a new snapshot to verify the
+  result before you use another ref. Only the fields of one form can be filled from one snapshot.
 - If blocked by dialogs or loading, handle the blocker first.
-- If a stale ref is auto-healed, treat the warning as a prompt to re-snapshot before the next
-  action.
+- An action on a ref runs only if exactly one element on the current screen still matches that ref.
+  After a "Used stale ref" warning, take a new snapshot before the next action.
 - When an action fails, follow the recovery protocol (re-snapshot, visual analysis, then ask user).
   Do not blindly retry. See `references/recovery.md`.
 - Confirm before write/destructive actions unless the user explicitly requested them. See
@@ -117,12 +109,10 @@ android-emu-agent ui snapshot <session_id>
   there a button for...", "what does this screen show", "check if..."), use only read-only methods
   (snapshots, screenshots, scrolling) to answer. Do not tap, type, or otherwise modify UI state to
   investigate. See `references/behavioral-protocols.md` > Inquiry vs. Action Tasks.
-- **Missing-elements escalation is mandatory.** If the user reports missing/stale/filtered elements
-  (e.g. "snapshot is stale", "components are missing"), automatically run the read-only escalation
-  path in order: fresh compact snapshot → `wait idle` + compact snapshot → `ui snapshot --full` →
-  `ui snapshot --raw` → `ui screenshot`. Do not stop at compact mode in this case. In the worst
-  case, capture a screenshot, deliver it, and provide visual analysis before asking the user what to
-  do next.
+- **Missing-elements escalation is mandatory.** If the user reports missing, stale or filtered
+  elements (e.g. "snapshot is stale", "components are missing"), follow
+  `references/behavioral-protocols.md` > Read-Only Escalation Path to the end. Do not conclude from
+  the compact snapshot that an element is absent.
 
 ## Decision Guide
 

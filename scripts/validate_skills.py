@@ -32,6 +32,8 @@ REPO_PATH_RE = re.compile(
     r"(?<![\w./-])(?:docs/[A-Za-z0-9_-]+\.md|examples/tasks/?|\./scripts/dev\.sh|scripts/dev\.sh)"
 )
 
+REF_RE = re.compile(r"\^g(\d+)a\d+")
+
 
 class SkillValidationError(Exception):
     """Raised when a skill cannot be parsed."""
@@ -122,6 +124,24 @@ def _check_repository_paths(path: Path, text: str, errors: list[str]) -> None:
         )
 
 
+def _check_ref_generations(path: Path, text: str, errors: list[str]) -> None:
+    """Every snapshot renumbers the refs, so an example must use those of its latest one."""
+    generation = 0
+    for number, line in enumerate(text.splitlines(), start=1):
+        if line.lstrip().startswith("```"):
+            generation = 0
+        elif "android-emu-agent ui snapshot" in line:
+            generation += 1
+        else:
+            for match in REF_RE.finditer(line):
+                generation = generation or int(match[1])
+                if int(match[1]) != generation:
+                    errors.append(
+                        f"{path}:{number}: '{match[0]}' is not a ref of the example's latest "
+                        f"snapshot, generation {generation}"
+                    )
+
+
 def _validate_skill(skill_dir: Path) -> list[str]:
     errors: list[str] = []
     skill_file = skill_dir / "SKILL.md"
@@ -167,6 +187,7 @@ def _validate_skill(skill_dir: Path) -> list[str]:
     _check_reference_paths(skill_dir, skill_file, skill_text, errors)
     _check_invocation_prefix("SKILL.md", skill_file, skill_text, errors)
     _check_repository_paths(skill_file, skill_text, errors)
+    _check_ref_generations(skill_file, skill_text, errors)
 
     reference_dir = skill_dir / "references"
     if reference_dir.is_dir():
@@ -179,6 +200,7 @@ def _validate_skill(skill_dir: Path) -> list[str]:
                 f"references/{reference_file.name}", reference_file, reference_text, errors
             )
             _check_repository_paths(reference_file, reference_text, errors)
+            _check_ref_generations(reference_file, reference_text, errors)
 
             first_lines = "\n".join(reference_lines[:8])
             if "Read this file when" not in first_lines:

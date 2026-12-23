@@ -8,50 +8,37 @@
 Request a UI snapshot to see interactive elements:
 
 ```bash
-android-emu-agent ui snapshot <session_id>
+android-emu-agent ui snapshot <session_id> --format text
 ```
 
-The snapshot returns context and actionable elements with generation-scoped refs in the form
-`^g<generation>a<element>`. For example, `^g3a2` is element 2 from generation 3. Compact actionable
-filtering is intended to work across classic XML layouts and modern frameworks such as Compose and
-Litho by preferring semantic labels and hittable containers over layout noise.
+The first line shows the foreground app and activity. It adds `dialogs=` (`runtime_permission`,
+`anr`, `crash`) while a system dialog is open and `keyboard=visible` while the keyboard is. Every
+other line is one element:
 
-Example snapshot output:
-
-```json
-{
-  "schema_version": 2,
-  "generation": 1,
-  "context": {
-    "package": "com.example.app",
-    "activity": ".MainActivity",
-    "orientation": "PORTRAIT",
-    "ime_visible": false
-  },
-  "elements": [
-    {
-      "ref": "^g1a1",
-      "role": "button",
-      "label": "Sign in",
-      "resource_id": "com.example:id/login_btn",
-      "bounds": [100, 200, 300, 250],
-      "state": { "clickable": true, "enabled": true }
-    }
-  ]
-}
+```text
+session=s-abc123 generation=1 elements=3 app=com.example.app/.LoginActivity keyboard=visible
+^g1a1 textfield 'Email' id=com.example.app:id/email bounds=[40, 357, 1240, 493] focused
+^g1a2 checkbox 'Remember me' id=- bounds=[40, 493, 1240, 629] checked
+^g1a3 button 'Sign in' id=com.example.app:id/login bounds=[40, 629, 1240, 773] disabled
 ```
 
-Use `--format text` for a compact line-oriented summary. Use `--full` when the target element is not
-in the default actionable snapshot (e.g., labels, images, non-clickable containers). Use `--raw` for
-the raw XML hierarchy when debugging the UI tree structure or framework-specific semantics.
+A ref has the form `^g<generation>a<element>`: `^g3a2` is element 2 of snapshot 3. The states
+`checked`, `selected`, `focused` and `disabled` appear only when they apply.
+
+Without `--format text` you get JSON: the app, dialogs and keyboard under `context`, and for each
+element `ref`, `role`, `label`, `resource_id`, `bounds` and `state` (`checked`, `enabled`, …).
+
+The default snapshot lists the elements you can act on, in XML layouts as well as in Compose and
+Litho. Add `--full` when the target is not in it (labels, images, containers, text inside a
+WebView). Use `--raw` for the XML hierarchy when you debug the UI tree itself.
 
 ## Decide
 
 Quick decision checklist (work through in order):
 
-1. **Blocker check** — Is `context.package` a system package (`android`,
-   `com.google.android.permissioncontroller`, `com.android.systemui`)? If yes, handle the dialog
-   first (see
+1. **Blocker check** — Does the snapshot report a system dialog, or a system package (`android`,
+   `com.google.android.permissioncontroller`, `com.android.systemui`) as the app? If yes, handle the
+   dialog first (see
    `references/ui-automation-patterns.md > Handling Permission Dialogs / System Dialogs`).
 2. **Task intent** — Is the user asking for information (inquiry) or requesting an action? If
    inquiry, use only read-only methods (snapshot, screenshot, scroll). If ambiguous, default to
@@ -67,7 +54,7 @@ Quick decision checklist (work through in order):
 
 ## Act
 
-Execute one action at a time using the `^ref` from the current snapshot:
+Execute one action at a time using the `^ref` from the current snapshot, for example one of these:
 
 ```bash
 android-emu-agent action tap <session_id> ^g1a1
@@ -75,9 +62,9 @@ android-emu-agent action set-text <session_id> ^g1a2 "username"
 android-emu-agent action back <session_id>
 ```
 
-Refs are tied to a specific snapshot generation. The daemon may heal a stale ref against the newest
-snapshot when it can confidently rebind the same element, but you should still take a new snapshot
-before acting again.
+Before each action, the daemon looks for the ref's element on the current screen. It acts only if
+exactly one element matches; otherwise it returns an error and presses nothing (see
+`references/ui-automation-patterns.md > Dealing With Stale Refs`).
 
 If an action fails, follow the Action Failure Recovery Protocol (`references/recovery.md`): Level 1
 re-snapshots automatically, Level 2 uses screenshots for visual analysis, Level 3 asks the user for
@@ -88,7 +75,7 @@ guidance.
 Take a new snapshot to confirm the action had the expected effect:
 
 ```bash
-android-emu-agent ui snapshot <session_id>
+android-emu-agent ui snapshot <session_id> --format text
 ```
 
 Verify that the expected UI change occurred and no error dialogs appeared. If the expected state is

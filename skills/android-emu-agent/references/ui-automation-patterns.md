@@ -1,13 +1,11 @@
 # UI Automation Patterns
 
 > **Read this file when** you need to handle a specific UI scenario: permissions, system dialogs,
-> login, onboarding, navigation, forms, scrolling, or stale refs.
+> stale refs, waiting, login, onboarding, navigation, forms, or scrolling.
 
-Common patterns for handling typical Android UI scenarios: permissions, dialogs, login flows,
-onboarding, navigation, forms, and scrolling.
+For when to confirm an action first, see `references/behavioral-protocols.md`.
 
-For behavioral decision protocols (when to confirm actions, how to classify inquiry vs. action
-tasks), see `references/behavioral-protocols.md`.
+Comments in the examples show the lines of the text snapshot that matter.
 
 ## Contents
 
@@ -24,155 +22,107 @@ tasks), see `references/behavioral-protocols.md`.
 
 ## Handling Permission Dialogs
 
-Android runtime permissions appear as system dialogs that block app interaction until dismissed.
+The first line of the snapshot has `dialogs=runtime_permission`. The labels of the buttons depend on
+the Android version and the language. Their ids do not (Android 10 and newer); all of them have the
+prefix `com.android.permissioncontroller:id/`:
 
-Detection:
+| Button                | Id                                        |
+| --------------------- | ----------------------------------------- |
+| "Allow"               | `permission_allow_button`                 |
+| "While using the app" | `permission_allow_foreground_only_button` |
+| "Only this time"      | `permission_allow_one_time_button`        |
+| "Don’t allow"         | `permission_deny_button`                  |
 
-- `context.package` contains `permissioncontroller` or `com.google.android.permissioncontroller`
-- Button text: "Allow", "Deny", "While using the app", "Only this time", "Don't allow"
-- On Android 11+: Three-option dialogs for location, camera, microphone
-
-Strategy:
-
-1. Take a snapshot and check `context.package`
-2. If permission dialog detected, decide on response based on automation goal
-3. Tap the appropriate option
-4. Verify dialog dismissed with fresh snapshot
-
-Example:
+Android writes "Don’t allow" with a curly apostrophe, so `text:"Don't allow"` with a straight one
+finds nothing. Use the ref or the id.
 
 ```bash
-# Snapshot shows permission dialog
-android-emu-agent ui snapshot s-abc123
-# context.package = "com.google.android.permissioncontroller"
-# ^g1a1 = "While using the app", ^g1a2 = "Only this time", ^g1a3 = "Don't allow"
+android-emu-agent ui snapshot s-abc123 --format text
+# app=com.google.android.permissioncontroller/… dialogs=runtime_permission
+# ^g1a8 button 'While using the app'
 
-# Grant permission
-android-emu-agent action tap s-abc123 ^g1a1
+# Grant the permission
+android-emu-agent action tap s-abc123 ^g1a8
 
-# Verify dismissed
-android-emu-agent ui snapshot s-abc123
-# context.package should now be your app
+# Or deny it, without a snapshot
+android-emu-agent action tap s-abc123 id:com.android.permissioncontroller:id/permission_deny_button
+
+# An app can ask for several permissions in a row
+android-emu-agent ui snapshot s-abc123 --format text
+# app=com.example.app/.MainActivity
 ```
 
-Deterministic setup alternative:
+If the dialog itself is not part of the task, grant the permission before the app starts:
 
 ```bash
-android-emu-agent system permissions list com.example.camera.app --session s-abc123
-android-emu-agent system permissions grant com.example.camera.app android.permission.CAMERA --session s-abc123
-android-emu-agent app force-stop s-abc123 com.example.camera.app
-android-emu-agent app launch s-abc123 com.example.camera.app
+android-emu-agent system permissions grant com.example.app android.permission.CAMERA --session s-abc123
+android-emu-agent app launch s-abc123 com.example.app
 ```
-
-Android version differences:
-
-| Android Version | Permission Behavior                                    |
-| --------------- | ------------------------------------------------------ |
-| 6-9             | "Allow" / "Deny" two-button dialog                     |
-| 10              | "Allow all the time" option added for location         |
-| 11+             | Three options: "While using", "Only this time", "Deny" |
-| 12+             | Approximate location option; permission auto-reset     |
-| 13+             | Granular media permissions (photos, videos, music)     |
 
 ## Handling System Dialogs
 
-Detection:
+`dialogs=anr` means "… isn't responding", `dialogs=crash` means "… keeps stopping". `app=` still
+names the app behind the dialog, so look at `dialogs=` after each action.
 
-- `context.package` is `android` or `com.android.systemui`
-- Text patterns: "isn't responding", "has stopped", "Keep waiting", "Close app"
-
-ANR dialog (App Not Responding):
+| Button      | Id                         | Effect                            |
+| ----------- | -------------------------- | --------------------------------- |
+| "Wait"      | `android:id/aerr_wait`     | Give the frozen app more time     |
+| "Close app" | `android:id/aerr_close`    | End the app                       |
+| "App info"  | `android:id/aerr_app_info` | Open the settings page of the app |
 
 ```bash
-android-emu-agent ui snapshot s-abc123
-# context.package = "android"
-# Text: "MyApp isn't responding"
-# ^g1a1 = "Wait", ^g1a2 = "Close app"
+android-emu-agent ui snapshot s-abc123 --format text
+# app=com.example.app/.MainActivity dialogs=anr
+# ^g1a1 text 'MyApp isn't responding'
+# ^g1a2 button 'Close app'
+# ^g1a3 button 'Wait'
 
-# Option 1: Wait for recovery
-android-emu-agent action tap s-abc123 ^g1a1
-
-# Option 2: Close and restart
 android-emu-agent action tap s-abc123 ^g1a2
-android-emu-agent app launch s-abc123 com.example.myapp
+android-emu-agent app launch s-abc123 com.example.app
 ```
 
-Crash dialog:
-
-```bash
-# Text: "MyApp has stopped" or "MyApp keeps stopping"
-# ^g1a1 = "Close app", ^g1a2 = "App info" (optional)
-
-android-emu-agent action tap s-abc123 ^g1a1
-android-emu-agent wait idle s-abc123
-android-emu-agent app launch s-abc123 com.example.myapp
-```
-
-Strategy:
-
-1. Always check `context.package` after each action
-2. If system package detected, identify dialog type
-3. Handle appropriately: dismiss, wait, or restart app
-4. Resume normal automation flow
+A snapshot of a frozen app takes about 15 seconds, and the first one can show only the system bars.
+Take a second one to see the dialog. If the user did not expect the crash or ANR, find the cause
+with `references/reliability.md` before you go on.
 
 ## Handling System Surfaces
 
-Use system surface commands when the task explicitly requires notification shade, Quick Settings, or
-permission setup. They are shell-backed state changes, so prefer snapshots for read-only questions
-and only open or close surfaces when the user requested interaction.
+Open the notification shade or Quick Settings only when the task needs it:
 
 ```bash
 android-emu-agent system notifications open --session s-abc123
-android-emu-agent ui snapshot s-abc123
+android-emu-agent ui snapshot s-abc123 --format text
 android-emu-agent system notifications close --session s-abc123
 
 android-emu-agent system quick-settings open --session s-abc123
-android-emu-agent ui snapshot s-abc123
 ```
 
 ## Dealing With Stale Refs
 
-`ERR_STALE_REF` occurs when an `^ref` from a previous snapshot can no longer be confidently matched
-to the current UI. In some cases the daemon can auto-heal the ref and return a warning instead of a
-hard failure.
+A ref stands for one element of one snapshot. Before each action, the daemon looks for that element
+on the current screen: its class, id, text and description all have to match, or its place on the
+screen if it has no id, text or description. What was typed into a text field does not count. The
+action then happens where the element is now, so a ref keeps working after a scroll or when the
+layout moves.
 
-Common causes:
+Unless exactly one element matches, nothing is pressed:
 
-- Animation changed element bounds
-- Content dynamically loaded (RecyclerView, lazy loading)
-- Dialog appeared or dismissed
-- Screen transitioned to new activity
-- List scrolled and element recycled
+| Result                               | Meaning                                                        |
+| ------------------------------------ | -------------------------------------------------------------- |
+| `done` with "Used stale ref" warning | The ref is from an older snapshot; its element is still there  |
+| `ERR_STALE_REF`                      | The ref is from an older snapshot; its element cannot be found |
+| `ERR_NOT_FOUND`                      | The ref is from the latest snapshot; the screen has changed    |
+| `ERR_AMBIGUOUS_SELECTOR`             | Several elements now look like it                              |
 
-Recovery flow:
+In all three error cases, take a new snapshot and find the element again.
 
-```bash
-# Action may fail with ERR_STALE_REF or succeed with a warning
-android-emu-agent action tap s-abc123 ^g1a3
-# Possible result: status=done, warning="Used stale ref ..."
+An element whose text changes by itself, such as a countdown, no longer matches its ref a moment
+later. Target it with an `id:` or `text-matches:` selector instead.
 
-# Recovery: refresh refs before the next action
-android-emu-agent ui snapshot s-abc123
-# Find the element again by its characteristics
-# ^g1a5 now has the same label "Submit"
-
-# Use new ref for subsequent actions
-android-emu-agent action tap s-abc123 ^g1a5
-```
-
-Prevention tips:
-
-1. Minimize time between snapshot and action
-2. Wait for stability with `wait idle`
-3. Avoid acting during animations
-4. Re-snapshot after any delay
-5. On Compose/Litho screens, prefer semantic labels, descriptions, and test tags over class names
-
-For structured multi-level recovery, see `references/recovery.md`.
+To avoid stale refs, use the refs of the latest snapshot, take a new snapshot after an action that
+changes the screen, and run `wait idle` before the snapshot while something is moving.
 
 ## Waiting for UI Stability
-
-When to wait:
 
 | Scenario              | Wait Command                                       |
 | --------------------- | -------------------------------------------------- |
@@ -183,358 +133,137 @@ When to wait:
 | Dialog appearance     | `wait exists` with expected text                   |
 | Animation             | `wait idle`                                        |
 
-Examples:
-
 ```bash
-# Wait for animations and pending operations to complete
 android-emu-agent wait idle s-abc123 --timeout-ms 5000
-
-# Wait for specific activity to be in foreground
 android-emu-agent wait activity s-abc123 "HomeActivity" --timeout-ms 10000
-
-# Wait for text to appear anywhere on screen
 android-emu-agent wait text s-abc123 "Welcome back" --timeout-ms 5000
+android-emu-agent wait gone s-abc123 --text "Loading..." --timeout-ms 15000
 
-# Wait for element with specific text to exist
-android-emu-agent wait exists s-abc123 --text "Continue" --timeout-ms 5000
-
-# Use richer selectors when exact text is unstable
+# Richer conditions when the exact text is not known
 android-emu-agent wait exists s-abc123 --text-contains "Continue" --timeout-ms 5000
 android-emu-agent wait exists s-abc123 --id-matches ".*checkout.*" --timeout-ms 5000
-android-emu-agent wait exists s-abc123 --class android.widget.Button --desc-contains "Pay"
-
-# For tap escape hatches, try fallback selectors in priority order
-android-emu-agent action tap s-abc123 'text:"Sign in" || id:com.example:id/login'
-
-# Optional visual evidence for a ref from the latest snapshot
-android-emu-agent ui ground s-abc123 --ref ^g1a1 --pull --output ./grounding.json
-
-# Wait for loading indicator to disappear
-android-emu-agent wait gone s-abc123 --text "Loading..." --timeout-ms 15000
 ```
 
-Best practices:
-
-1. Always wait after `app launch` before snapshotting
-2. Use `wait activity` for screen transitions when you know the target
-3. Use `wait idle` as a general-purpose stability check
-4. Combine waits for robustness
-5. Run `device capabilities --session <session_id> --json` when deciding which selector forms are
-   available for an automation plan
+Wait for the thing you need next rather than for `idle` when you know it: an app that loads data can
+be idle before the data is there.
 
 ## Login and Authentication Flows
 
-Identifying elements:
-
-| Element        | Common Identifiers                                        |
-| -------------- | --------------------------------------------------------- |
-| Username field | `id:*username*`, `id:*email*`, `id:*login*`, hint text    |
-| Password field | `id:*password*`, `id:*pass*`, input type password         |
-| Submit button  | text "Sign in", "Log in", "Submit", `id:*login*`, `*btn*` |
-| Error message  | text "incorrect", "invalid", "failed", red-colored text   |
-
-Step-by-step login flow:
+| Element        | What to look for in the snapshot                                  |
+| -------------- | ----------------------------------------------------------------- |
+| Username field | id with `username`, `email` or `login`; label with the same words |
+| Password field | id or label with `password`                                       |
+| Submit button  | label "Sign in", "Log in" or "Submit"                             |
+| Error message  | text with "incorrect", "invalid" or "failed"                      |
 
 ```bash
 # 1. Launch app and wait for login screen
 android-emu-agent app launch s-abc123 com.example.app
 android-emu-agent wait idle s-abc123 --timeout-ms 5000
-android-emu-agent ui snapshot s-abc123
-# Identify: ^g1a1 = username field, ^g1a2 = password field, ^g1a3 = sign in button
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g1a1 textfield 'Email'
+# ^g1a2 textfield 'Password'
+# ^g1a3 button 'Sign in'
 
-# 2. Enter username
-android-emu-agent action tap s-abc123 ^g1a1
-android-emu-agent ui snapshot s-abc123
+# 2. Fill in both fields; set-text focuses a field and replaces its text
 android-emu-agent action set-text s-abc123 ^g1a1 "user@example.com"
-
-# 3. Enter password (re-snapshot to get fresh refs)
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action tap s-abc123 ^g1a2
-android-emu-agent ui snapshot s-abc123
 android-emu-agent action set-text s-abc123 ^g1a2 "secretpassword"
 
-# 4. Dismiss keyboard if visible
-android-emu-agent ui snapshot s-abc123
-# Check: context.ime_visible = true
-android-emu-agent action back s-abc123
+# 3. Check the fields and submit
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g2a3 button 'Sign in'
+android-emu-agent action tap s-abc123 ^g2a3
 
-# 5. Submit login
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action tap s-abc123 ^g1a3
-
-# 6. Wait and verify success
+# 4. Wait and verify success, or look for an error message
 android-emu-agent wait activity s-abc123 "HomeActivity" --timeout-ms 15000
-android-emu-agent ui snapshot s-abc123
+android-emu-agent ui snapshot s-abc123 --format text
 ```
 
-Handling login failures:
+If the keyboard hides the button, the snapshot does not list it and its first line has
+`keyboard=visible`. Run `action back` once to close the keyboard, then take a new snapshot. While no
+keyboard is visible, `action back` leaves the screen.
 
-```bash
-# After tapping submit, check for error messages
-android-emu-agent wait idle s-abc123 --timeout-ms 5000
-android-emu-agent ui snapshot s-abc123
-
-# Look for error indicators in snapshot:
-# - Text containing "incorrect", "invalid", "failed"
-# - Still on login activity
-# - Error message element appeared
-```
-
-Social login notes:
-
-- WebViews or external apps may appear
-- `context.package` can change to `com.google.android.gms` or a browser
-- Handle account chooser dialogs and 2FA
+Social login can open a WebView, a browser, or `com.google.android.gms`. Ask the user to choose an
+account or to complete a second factor.
 
 ## Skipping Onboarding and Tutorials
 
-Detection:
-
-- Activity names: `*Onboarding*`, `*Welcome*`, `*Tutorial*`, `*Intro*`
-- UI elements: "Skip", "Next", "Get Started", "Continue", page indicators
-- ViewPager/carousel layouts with swipeable pages
-
-Strategy 1: Look for a skip button
+Onboarding screens have activity names like `*Onboarding*`, `*Welcome*` or `*Intro*` and buttons
+like "Skip", "Next" or "Get started". Prefer "Skip". Without it, tap through the pages with a
+selector, so that you need no snapshot in between:
 
 ```bash
-android-emu-agent ui snapshot s-abc123
-# Look for ^ref with text "Skip"
-android-emu-agent action tap s-abc123 ^g1a5
+android-emu-agent action tap s-abc123 'text:Skip || text:Next || text:"Get started"'
 android-emu-agent wait idle s-abc123
 ```
 
-Strategy 2: Tap through pages
+If the pages have no button, use `action swipe left -s s-abc123`.
+
+For repeated tests, save the state after onboarding once and restore it before each run:
 
 ```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a1 = "Next"
-android-emu-agent action tap s-abc123 ^g1a1
-android-emu-agent wait idle s-abc123
-
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action tap s-abc123 ^g1a1
-android-emu-agent wait idle s-abc123
-
-android-emu-agent ui snapshot s-abc123
-# ^g1a2 = "Get Started"
-android-emu-agent action tap s-abc123 ^g1a2
-```
-
-Strategy 3: Swipe through carousel
-
-```bash
-android-emu-agent action swipe left -s s-abc123
-android-emu-agent wait idle s-abc123
-
-android-emu-agent action swipe left -s s-abc123
-android-emu-agent wait idle s-abc123
-
-android-emu-agent action swipe left -s s-abc123
-android-emu-agent wait idle s-abc123
-
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action tap s-abc123 ^g1a1
-```
-
-Strategy 4: Use emulator snapshots for repeated testing
-
-```bash
-# 1. Complete onboarding manually
 android-emu-agent emulator snapshot save emulator-5554 post-onboarding
-
-# 2. Before each run, restore the saved state
 android-emu-agent emulator snapshot restore emulator-5554 post-onboarding
-
-# 3. Or boot an AVD directly from a named snapshot
-android-emu-agent emulator start Pixel_8_API_34 --snapshot post-onboarding --wait-boot
 ```
 
 ## Navigation Patterns
 
-Bottom navigation tabs:
+- **Tabs and bottom navigation:** the current tab has `selected` at the end of its line.
+- **Navigation drawer:** the button is often labeled "Open navigation drawer". The items appear only
+  in the snapshot after the tap.
+- **Overflow menu:** the button is labeled "More options".
+- **Back:** `action back` is the system button. The arrow in the toolbar is labeled "Navigate up"
+  and can lead to another screen.
 
 ```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a10 = "Home", ^g1a11 = "Search", ^g1a12 = "Profile"
-
-android-emu-agent action tap s-abc123 ^g1a12
-android-emu-agent wait idle s-abc123
-```
-
-Hamburger menu (navigation drawer):
-
-```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a1 = hamburger menu button
-
-android-emu-agent action tap s-abc123 ^g1a1
-android-emu-agent wait idle s-abc123
-android-emu-agent ui snapshot s-abc123
-# Drawer items: ^g1a5 = "Settings", ^g1a6 = "Help"
-
-android-emu-agent action tap s-abc123 ^g1a5
-```
-
-Back navigation:
-
-```bash
-# System back button
-android-emu-agent action back s-abc123
-
-# Toolbar back arrow
-android-emu-agent ui snapshot s-abc123
-# ^g1a1 = "Navigate up"
-android-emu-agent action tap s-abc123 ^g1a1
-```
-
-Toolbar actions:
-
-```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a2 = "Search", ^g1a3 = "More options"
-
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g1a3 button 'More options'
 android-emu-agent action tap s-abc123 ^g1a3
 android-emu-agent wait idle s-abc123
-android-emu-agent ui snapshot s-abc123
-# Menu items: ^g1a5 = "Settings", ^g1a6 = "Share"
-```
-
-Tab switching (TabLayout):
-
-```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a1 = "Tab 1" (selected), ^g1a2 = "Tab 2"
-
-android-emu-agent action tap s-abc123 ^g1a2
-android-emu-agent wait idle s-abc123
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g2a1 clickable 'Settings'
+android-emu-agent action tap s-abc123 ^g2a1
 ```
 
 ## Form Filling
 
-Text fields:
-
 ```bash
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action tap s-abc123 ^g1a1
-android-emu-agent ui snapshot s-abc123
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g1a1 textfield 'Name'
+# ^g1a2 textfield 'Comment'
+# ^g1a5 checkbox 'I agree'
+
+# Focus the field and replace its text
 android-emu-agent action set-text s-abc123 ^g1a1 "My text input"
 
-# Clear existing text first
-android-emu-agent action clear s-abc123 ^g1a1
-android-emu-agent action set-text s-abc123 ^g1a1 "New text"
+# Empty a field
+android-emu-agent action clear s-abc123 ^g1a2
 
-# Dismiss keyboard after entry
-android-emu-agent action back s-abc123
-```
-
-Checkboxes and toggles:
-
-```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a5 = checkbox, state: { checked: false }
-
+# A tap switches a checkbox or toggle
 android-emu-agent action tap s-abc123 ^g1a5
-android-emu-agent ui snapshot s-abc123
-# Verify: state.checked true
+
+android-emu-agent ui snapshot s-abc123 --format text
+# ^g2a5 checkbox 'I agree' checked
 ```
 
-Dropdowns and spinners:
-
-```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a3 = spinner showing current selection
-
-android-emu-agent action tap s-abc123 ^g1a3
-android-emu-agent wait idle s-abc123
-android-emu-agent ui snapshot s-abc123
-# ^g1a10 = "Option A", ^g1a11 = "Option B"
-
-android-emu-agent action tap s-abc123 ^g1a11
-android-emu-agent wait idle s-abc123
-```
-
-Date pickers:
-
-```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a4 = date field showing "Select date"
-
-android-emu-agent action tap s-abc123 ^g1a4
-android-emu-agent wait idle s-abc123
-android-emu-agent ui snapshot s-abc123
-# ^g1a1 = prev month, ^g1a2 = next month
-# Days: ^g1a15 = "15", ^g1a20 = "20"
-
-android-emu-agent action tap s-abc123 ^g1a20
-android-emu-agent ui snapshot s-abc123
-android-emu-agent action tap s-abc123 ^g1a30  # "OK"
-```
-
-Form validation:
-
-```bash
-android-emu-agent action tap s-abc123 ^g1a1
-android-emu-agent wait idle s-abc123
-android-emu-agent ui snapshot s-abc123
-
-# Look for:
-# - Error text elements
-# - "required", "invalid", "must be" in text
-```
+- **`ERR_NOT_EDITABLE`:** the target is not a text field, for example the label next to it.
+- **Dropdowns and date pickers:** tap the field, take a new snapshot, and tap the option there. A
+  date picker needs a last tap on "OK".
+- **Validation errors:** look in a new snapshot for text such as "required", "invalid" or "must be".
 
 ## Scrolling to Find Elements
 
-Basic scroll commands:
-
 ```bash
-android-emu-agent action scroll down -s s-abc123
-android-emu-agent action scroll up -s s-abc123
-android-emu-agent action scroll down -s s-abc123 --distance 0.5
-```
-
-Scrolling within containers:
-
-```bash
-android-emu-agent ui snapshot s-abc123
-# ^g1a5 = scrollable container
-
-android-emu-agent action scroll down -s s-abc123 --in ^g1a5
-```
-
-Finding elements by scrolling:
-
-```bash
-android-emu-agent ui snapshot s-abc123
-# Target not visible
-
 android-emu-agent action scroll down -s s-abc123
 android-emu-agent wait idle s-abc123
-android-emu-agent ui snapshot s-abc123
-# Repeat until found or max scrolls reached
+android-emu-agent ui snapshot s-abc123 --format text
+# Repeat until the target appears
 ```
 
-Scroll distance guidelines. Distance is a fraction of the `--in` container. Without `--in`, it is a
-fraction of the screen's middle 70%, which keeps the gesture off status, app and navigation bars.
-
-| Distance | Use Case                                              |
-| -------- | ----------------------------------------------------- |
-| 0.2-0.3  | Small increments, precise positioning                 |
-| 0.5      | Medium scroll                                         |
-| 0.7-0.8  | Fast scrolling through long lists; 0.8 is the default |
-| 1.0      | Maximum scroll                                        |
-
-Horizontal scrolling:
-
-```bash
-android-emu-agent action scroll left -s s-abc123
-android-emu-agent action scroll right -s s-abc123
-android-emu-agent action scroll left -s s-abc123 --in ^g1a3
-```
-
-Loop termination:
-
-1. Set a maximum scroll count (e.g., 10) to avoid infinite loops
-2. After each scroll, compare the new snapshot to the previous one — if the elements are unchanged,
-   you have reached the end of the list
-3. Always `wait idle` before snapshotting after a scroll
-4. Use smaller distances when approaching the target area
+- Stop when a new snapshot shows the same elements as the one before: that is the end of the list.
+  Set a limit, for example 10 scrolls.
+- If the screen has several lists, scroll the right one: `--in ^g1a5`, with the ref of the list.
+- `--distance` is a fraction of the `--in` container. Without `--in`, it is a fraction of the middle
+  70% of the screen, which keeps the gesture off the system bars. The default is 0.8; use 0.3 near
+  the target.
+- `scroll left` and `scroll right` move through horizontal lists.
