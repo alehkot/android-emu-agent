@@ -74,8 +74,8 @@ The system is organized into these layers:
 
 1. **CLI Layer** (`src/android_emu_agent/cli/`)
    - `main.py`: Typer CLI entry point
-   - `commands/`: Command groups (daemon, device, session, ui, action, wait, app, artifact,
-     reliability, file, emulator)
+   - `commands/`: Command groups (daemon, device, session, ui, action, wait, expect, app, system,
+     artifact, trace, task, reliability, debug, file, emulator, skills)
    - `daemon_client.py`: Unix socket client for communicating with daemon
    - `utils.py`: Shared CLI helpers and timeout constants
 
@@ -89,7 +89,7 @@ The system is organized into these layers:
    - `device/manager.py`: Device discovery and management (via adbutils)
    - `device/session.py`: Session lifecycle and state (`SessionManager`)
    - `ui/snapshotter.py`: UI hierarchy parsing and snapshot generation
-   - `ui/ref_resolver.py`: Ephemeral ref (`^a1`, `^a2`, etc.) to locator bundle mapping
+   - `ui/ref_resolver.py`: Ephemeral ref (`^g1a1`, `^g1a2`, etc.) to locator bundle mapping
    - `ui/context.py`: `ContextResolver` for activity/package/window/IME/dialog detection
    - `actions/executor.py`: Action dispatch (tap, swipe, text input)
    - `actions/wait.py`: Wait conditions (idle, text, element existence)
@@ -98,16 +98,19 @@ The system is organized into these layers:
    - `artifacts/manager.py`: Debug artifact collection (logs, screenshots, bundles)
    - `files/manager.py`: File transfer operations
    - `reliability/manager.py`: Advanced reliability/debugging commands
+   - `debugger/manager.py`: Debugger sessions; `debugger/bridge_client.py` talks to the Kotlin JDI
+     bridge (`jdi-bridge/`) over JSON-RPC
+   - `tasks/manager.py`: JSON and `.aea` task scripts (`tasks/dsl.py` parses `.aea`)
+   - `tracing/`: Trace archives, replay plans, and exports
    - `db/models.py`: SQLite-based session persistence (via aiosqlite)
    - `validation.py`: Input validation helpers (package names, URIs, emulator checks)
    - `errors.py`: Error definitions with remediation codes
 
 ### Key Architectural Concepts
 
-**Ephemeral Refs**: The system generates deterministic element handles like `^a1`, `^a2` for each
-snapshot generation. These are stored in `RefResolver` which maintains a mapping of refs →
-`LocatorBundle` (containing multiple fallback locator strategies: resource_id, content_desc, text,
-bounds, ancestry_hash). Refs are generation-scoped and the system warns if you use a stale ref.
+**Ephemeral Refs**: The system generates element handles like `^g1a1`, `^g1a2` for each snapshot;
+`g1` is the generation. `RefResolver` maps each ref to a `LocatorBundle`. A ref from an older
+generation works, with a warning, only while its element is still in the latest snapshot.
 
 **Snapshot Generations**: Each session maintains a `generation` counter that increments with each UI
 snapshot. This enables:
@@ -116,9 +119,11 @@ snapshot. This enables:
 - Cleanup of old ref mappings (keeps last 3 generations)
 - Debugging and time-travel capabilities
 
-**Locator Bundles**: When a ref is created, multiple locator strategies are captured (ID, text,
-content description, bounds, ancestry hash). This provides fallback resolution if the primary
-strategy fails.
+**Locator Bundles**: A bundle stores what the snapshot showed of an element (class, ID, content
+description, text, label, bounds). Before an action, `ActionExecutor.locate()` looks for that
+element on the current screen. Every stored name has to match (`LocatorBundle.matches()`), and the
+action runs only if exactly one element is left. There is no fallback to a single name or to the old
+position: that pressed the wrong button.
 
 **Session State**: Sessions persist across daemon restarts via SQLite. Each session tracks:
 
@@ -209,7 +214,7 @@ Dev-only:
 
 - `src/android_emu_agent/`: All source code (importable as `android_emu_agent` package)
 - `tests/unit/`: Fast, isolated tests (no emulator required)
-- `tests/integration/`: Tests requiring real Android emulator
+- `tests/integration/`: Tests requiring real Android emulator (`app/` is the small app they install)
 - `scripts/`: Development helper scripts
 - `skills/android-emu-agent/`: Agent skill for Codex, Claude Code, VS Code, and similar tools
 - `docs/`: MkDocs source files for auto-generated CLI reference
@@ -238,7 +243,9 @@ skills/android-emu-agent/
     recovery.md                         # 3-level action failure recovery
     reliability.md                      # Crash/ANR triage workflows
     troubleshooting.md                  # Error reference and debug tips
+    debugging.md                        # Debugger workflows (breakpoints, inspection, stepping)
     examples.md                         # End-to-end task walkthroughs
+    workflow-examples.md                # Short workflow examples per feature (traces, grounding, etc.)
     files.md                            # File transfer workflows
 ```
 
@@ -301,14 +308,14 @@ These principles prevent the problems that required a full skills audit to fix:
 
 **Use consistent syntax in all examples.**
 
-- Refs always use the `^` prefix: `^a1`, `^<new_ref>`. Never `@ref` or `@submit`.
+- Refs always use the full form: `^g1a1`, `^<new_ref>`. Never `@ref` or `@submit`.
 - Ordered lists use `1.` for every item (markdownlint MD029 rule in this repo).
 - Run `./scripts/dev.sh md` after editing skills files to catch formatting issues.
 
 ## Important Notes
 
 - Sessions persist across daemon restarts (stored in SQLite)
-- Ref maps are kept in memory only (last 3 generations per session)
+- Ref maps are kept in memory and in SQLite (last 3 generations per session)
 - Artifacts are written to `~/.android-emu-agent/artifacts` by default
 - Integration tests must be marked with `@pytest.mark.integration`
 - All daemon communication happens over Unix socket at `/tmp/android-emu-agent.sock`

@@ -12,7 +12,7 @@ Android Emu Agent is a daemon-first Android automation and debugging system:
 - Daemon is FastAPI over Unix socket (`/tmp/android-emu-agent.sock`).
 - Device I/O uses `adbutils` and `uiautomator2`.
 - Debugger flows use a Kotlin JDI Bridge JAR (Java 17+).
-- Core loop is observe -> act -> verify using snapshot refs (`^a1`, `^a2`, ...), richer selector
+- Core loop is observe -> act -> verify using snapshot refs (`^g1a1`, `^g1a2`, ...), richer selector
   escape hatches, and capability introspection when planning automation.
 
 ## 2. Current Source Layout
@@ -37,7 +37,7 @@ Android Emu Agent is a daemon-first Android automation and debugging system:
 - `jdi-bridge/src/main/kotlin/`: Kotlin JSON-RPC bridge implementation.
 - `jdi-bridge/src/test/kotlin/`: bridge tests.
 - `tests/unit/`: fast, isolated Python tests.
-- `tests/integration/`: emulator/device-dependent tests.
+- `tests/integration/`: emulator/device-dependent tests, and `app/`, the small app they install.
 - `skills/android-emu-agent/`: skill docs and references.
 - `docs/reference.md`: auto-generated CLI reference.
 - `scripts/dev.sh`: canonical dev workflow entrypoint.

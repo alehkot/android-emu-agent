@@ -183,9 +183,8 @@ uv run android-emu-agent <command>
 
 ### When both installs exist
 
-With the default socket, both installations talk to the same daemon. Switching which CLI you
-invoke does not switch the running daemon. Finish any active tasks or debugger sessions before
-stopping it.
+With the default socket, both installations talk to the same daemon. Switching which CLI you invoke
+does not switch the running daemon. Finish any active tasks or debugger sessions before stopping it.
 
 To switch to the source checkout, run this from the checkout:
 
@@ -204,15 +203,15 @@ android-emu-agent daemon stop &&
 ```
 
 If stopping fails, inspect daemon status and logs before trying again. In the JSON output,
-`health.version` identifies the running daemon's version, not the CLI you just invoked. A
-checkout and a release with the same version number cannot be distinguished by that field.
+`health.version` identifies the running daemon's version, not the CLI you just invoked. A checkout
+and a release with the same version number cannot be distinguished by that field.
 
 To check without interrupting active work, take the serving process ID from `health.pid`. The
 top-level `pid` comes from the PID file, which can be missing or stale. If `health` is null, the
 status output did not identify a serving process. Check the serving PID in your local process
 viewer, then run status again and confirm that `health.pid` is unchanged. A distinct interpreter
-path can help identify the environment; a shared or abbreviated path does not distinguish the
-two installs. Avoid sharing raw process arguments.
+path can help identify the environment; a shared or abbreviated path does not distinguish the two
+installs. Avoid sharing raw process arguments.
 
 ## Troubleshooting
 
@@ -226,18 +225,20 @@ android-emu-agent daemon status --json
 
 | Error code                   | Meaning                                      | Next action                                                 |
 | ---------------------------- | -------------------------------------------- | ----------------------------------------------------------- |
-| `ERR_STALE_REF`              | The ref came from an old snapshot            | Take a new snapshot and use a current ref or selector       |
+| `ERR_STALE_REF`              | The element of an old snapshot is gone       | Take a new snapshot and use a current ref or selector       |
 | `ERR_NOT_FOUND`              | The target element was not found             | Inspect the screen with `--full` or use another selector    |
-| `ERR_BLOCKED_INPUT`          | A dialog, keyboard, or overlay blocked input | Dismiss the blocker or wait for the device to become idle   |
+| `ERR_NOT_EDITABLE`           | The target is not a text field               | Use an element with role `textfield`                        |
 | `ERR_TIMEOUT`                | A wait or expectation did not complete       | Check the condition or increase `--timeout-ms`              |
 | `ERR_SESSION_EXPIRED`        | The session no longer exists                 | Start a new session                                         |
-| `ERR_DEVICE_OFFLINE`         | The device disconnected                      | Reconnect the device and rerun `device list`                |
+| `ERR_DEVICE_OFFLINE`         | The device disconnected or does not respond  | Reconnect or restart it and rerun `device list`             |
 | `ERR_PERMISSION`             | The operation requires root access           | Use a rooted target or skip the operation                   |
 | `ERR_ADB_NOT_FOUND`          | `adb` is not on `PATH`                       | Install Android SDK platform-tools and update `PATH`        |
 | `ERR_SDK_TOOL_NOT_FOUND`     | An Android SDK command is missing            | Add `emulator` or `avdmanager` to `PATH`                    |
 | `ERR_JDK_NOT_FOUND`          | A Java runtime is missing                    | Install JDK 17 or later, or set `JAVA_HOME`                 |
 | `ERR_JDK_UNSUPPORTED`        | Java is too old or lacks the JDI module      | Install JDK 17 or later, or update `JAVA_HOME`              |
 | `ERR_BRIDGE_DOWNLOAD_FAILED` | The JDI Bridge JAR could not be downloaded   | Check network access, or set `ANDROID_EMU_AGENT_BRIDGE_JAR` |
+| `ERR_DEBUG_ATTACH_FAILED`    | The debugger could not attach to the app     | Detach Android Studio's debugger, or restart the app        |
+| `ERR_VM_DISCONNECTED`        | The debugged app process ended               | Relaunch the app and attach again                           |
 | `ERR_SKILL_TARGET_EXISTS`    | A skill directory was not created by the CLI | Re-run `skills install --force` or remove the directory     |
 | `ERR_INVALID_SNAPSHOT_NAME`  | Snapshot name contains unsupported input     | Use only letters, digits, `.`, `_`, or `-`                  |
 | `ERR_INVALID_EMULATOR_PORT`  | Emulator console port is unsupported         | Use an even port from 5554 through 5584                     |
@@ -245,11 +246,14 @@ android-emu-agent daemon status --json
 | `ERR_LOG_FOLLOW_UNSUPPORTED` | Artifact logs cannot stream over this API    | Omit `--follow` or use `adb -s <serial> logcat`             |
 | `ERR_INVALID_ARTIFACT_NAME`  | Managed artifact filename is unsafe          | Use a plain filename without directories                    |
 | `ERR_AMBIGUOUS_SELECTOR`     | A single-target selector matched many nodes  | Add filters or use a fresh `^ref`                           |
-| `ERR_DAEMON_START_FAILED`    | New daemon exited or did not become healthy | Inspect daemon logs and `daemon status` before retrying |
+| `ERR_DAEMON_OFFLINE`         | The connection to the daemon was lost        | Check the effect of the command before you repeat it        |
+| `ERR_DAEMON_TIMEOUT`         | The daemon did not answer in time            | Check the effect of the command before you repeat it        |
+| `ERR_DAEMON_START_FAILED`    | New daemon exited or did not become healthy  | Inspect daemon logs and `daemon status` before retrying     |
 | `ERR_DAEMON_IDENTITY`        | A live PID does not own the daemon socket    | Inspect the daemon log and process before manual cleanup    |
 | `ERR_DAEMON_STOP_TIMEOUT`    | Daemon still running after the stop wait     | Check `daemon status`, then the daemon log if it persists   |
-| `ERR_TASK_INVALID`           | A JSON task file is invalid                  | Fix the task and rerun `task validate`                      |
-| `ERR_TASK_SCRIPT_INVALID`    | A `.aea` script is invalid                   | Fix the reported line and rerun `task validate`             |
+| `ERR_TASK_INVALID`           | A key or value in a task is invalid          | Fix the task and rerun `task validate`                      |
+| `ERR_TASK_SCRIPT_INVALID`    | A line of an `.aea` script is invalid        | Fix the reported line and rerun `task validate`             |
+| `ERR_TASK_STEP_FAILED`       | A task step stopped unexpectedly             | Check the device; the step may have run in part             |
 | `ERR_EXPECTATION_FAILED`     | The expected state was not observed          | Inspect the state, selector, and timeout                    |
 
 For more recovery guidance, see the

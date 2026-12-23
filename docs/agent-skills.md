@@ -8,7 +8,7 @@ guessing at CLI flags and an agent that follows the observe-act-verify loop corr
 The skill tells the agent:
 
 - which command to reach for, and when — including the selector escape hatches when a ref fails;
-- how to run the observe-act-verify loop and re-snapshot after every action;
+- how to run the observe-act-verify loop and when to take a new snapshot;
 - how to recover from a failed action instead of blindly retrying;
 - when to ask before write or destructive actions;
 - how to triage crashes, ANRs, and performance problems, and what artifacts to collect.

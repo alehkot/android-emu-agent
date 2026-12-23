@@ -140,7 +140,7 @@ android-emu-agent daemon status [OPTIONS]
 
 **Options**:
 
-- `--json`: Output JSON
+- `--json`: Output JSON (always the case)
 - `--help`: Show this message and exit.
 
 ## `android-emu-agent debug`
@@ -211,7 +211,7 @@ android-emu-agent debug attach [OPTIONS]
 - `--session TEXT`: Session ID [required]
 - `--package TEXT`: App package name [required]
 - `--process TEXT`: Optional process name (e.g. com.example.app:remote) when multiple are debuggable
-- `--keep-suspended`: Do not auto-resume a fully suspended VM on attach
+- `--keep-suspended`: Keep the whole app stopped after attaching, until 'debug resume'
 - `--json`: Output JSON
 - `--help`: Show this message and exit.
 
@@ -573,7 +573,7 @@ android-emu-agent debug break-exception set [OPTIONS]
 **Options**:
 
 - `--session TEXT`: Session ID [required]
-- `--class TEXT`: Exception class pattern or '_' for all [default: _]
+- `--class TEXT`: Exception class pattern or '\*' for all [default: \*]
 - `--caught / --no-caught`: Break on caught exceptions [default: caught]
 - `--uncaught / --no-uncaught`: Break on uncaught exceptions [default: uncaught]
 - `--json`: Output JSON
@@ -1406,7 +1406,7 @@ android-emu-agent task run [OPTIONS] PATH
 - `--continue-on-failure`: Continue after failed steps or verifiers
 - `--json`: Output JSON
 - `--http-timeout-seconds FLOAT`: HTTP response wait in seconds, not a task deadline or cancellation
-  timeout [default: 10.0]
+  timeout [default: 300.0]
 - `--help`: Show this message and exit.
 
 ## `android-emu-agent trace`
@@ -1563,8 +1563,8 @@ Take a UI snapshot.
 
 Modes (mutually exclusive):
 
-- Default (compact): Interactive elements only, JSON format
-- --full: All elements, JSON format
+- Default (compact): Interactive elements only
+- --full: All elements
 - --raw: Original XML hierarchy string
 
 Structured daemon errors retain their JSON output and exit 1 in every mode.
@@ -1572,14 +1572,14 @@ Structured daemon errors retain their JSON output and exit 1 in every mode.
 Examples:
 
 ```bash
-# Compact snapshot: interactive elements with ^refs
-android-emu-agent ui snapshot s-abc123
-
-# Readable text output while exploring a screen
+# Interactive elements with ^refs, one line each; far shorter than JSON
 android-emu-agent ui snapshot s-abc123 --format text
 
+# The same elements as JSON
+android-emu-agent ui snapshot s-abc123
+
 # Include labels and containers when a target is missing
-android-emu-agent ui snapshot s-abc123 --full
+android-emu-agent ui snapshot s-abc123 --full --format text
 ```
 
 **Usage**:
@@ -1594,9 +1594,10 @@ android-emu-agent ui snapshot [OPTIONS] SESSION_ID
 
 **Options**:
 
-- `--full`: Include all nodes (JSON)
+- `--full`: Include all nodes
 - `--raw`: Return raw XML hierarchy
 - `-f, --format TEXT`: Output format: json|text [default: json]
+- `--json`: Output JSON (the default)
 - `--help`: Show this message and exit.
 
 ### `android-emu-agent ui screenshot`
@@ -1676,8 +1677,8 @@ android-emu-agent action [OPTIONS] COMMAND [ARGS]...
 
 Tap an element.
 
-Take a fresh snapshot first and copy the complete ^ref from it. Refs are generation-scoped, so
-re-snapshot after every action. Use a selector when no stable ref is available.
+Copy the complete ^ref from the latest snapshot. After a tap that changes the screen, take a new
+snapshot before you use another ref. Use a selector when you have no ref.
 
 Examples:
 
@@ -1732,8 +1733,8 @@ android-emu-agent action long-tap [OPTIONS] SESSION_ID REF
 
 Replace the existing text on an element (an empty string clears it).
 
-Tap the field and re-snapshot before setting text, because focusing a field can change the UI. Press
-back afterwards to dismiss the keyboard.
+Focuses the field first. The keyboard can stay open and hide other elements; 'action back' closes
+it.
 
 Examples:
 
@@ -3148,7 +3149,7 @@ android-emu-agent reliability dropbox print [OPTIONS] TAG
 
 **Arguments**:
 
-- `TAG`: DropBox tag (e.g., data_app_crash) [required]
+- `TAG`: Tag (data_app_crash) or time of an entry, as listed [required]
 
 **Options**:
 
@@ -3316,7 +3317,7 @@ android-emu-agent file find [OPTIONS] PATH
 
 **Options**:
 
-- `--name TEXT`: Filename glob (e.g. _.db or cache_) [required]
+- `--name TEXT`: Filename glob (e.g. \*.db or cache\*) [required]
 - `--type TEXT`: file|dir|any [default: any]
 - `--max-depth INTEGER`: Max directory depth [default: 4]
 - `-d, --device TEXT`: Device serial

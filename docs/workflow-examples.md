@@ -316,13 +316,12 @@ android-emu-agent trace export ./artifacts/checkout-flake.aea-trace.zip --output
 
 Trace input paths and explicit output paths expand `~` and are relative to the directory where you
 run the CLI, not the daemon's working directory. With no `--output`, `trace stop` uses the daemon's
-default archive directory. For `trace export`, omit `--output` and use `--json` to read the
-Markdown response without writing a report file.
+default archive directory. For `trace export`, omit `--output` and use `--json` to read the Markdown
+response without writing a report file.
 
-Diagnostics and traces redact `set_text` input in JSON tasks using `action`, `kind` plus
-`operation`, or `kind` plus `op`. This applies to newly recorded data; existing diagnostics and
-archives are not rewritten. Review traces, screenshots, and logs for sensitive app content before
-sharing them.
+Diagnostics and traces redact the text that `set-text` commands and task steps type. Snapshots in
+the trace still show what a field contains. Review traces, screenshots, and logs for sensitive app
+content before sharing them.
 
 Attach the `.aea-trace.zip`, exported Markdown, and any screenshots or logs collected during the
 same run.

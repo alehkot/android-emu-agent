@@ -119,9 +119,10 @@ actionable element. In that token, `g1` identifies snapshot generation 1 and `a1
 first actionable element. Copy the complete ref from the latest snapshot; the element number alone
 is not stable across snapshots.
 
-Refs belong to one snapshot generation. If the screen changes, take a new snapshot before you use
-another ref. The daemon can sometimes match a stale ref to the latest snapshot, but it returns a
-warning when it does this.
+Before each action, the daemon looks for the element of the ref on the current screen. It acts only
+if exactly one element matches, and presses nothing otherwise. After an action that changes the
+screen, take a new snapshot before you use another ref: a ref of an older snapshot works, with a
+warning, only while its element is still there.
 
 You can also select an element by text, resource ID, content description, coordinates, or a combined
 selector:
@@ -183,9 +184,11 @@ These operations usually work without root access:
 - Push and pull app-private files for debuggable apps via `run-as`.
 - Collect supported reliability, process, memory, graphics, and performance data.
 
-These operations require root or emulator access:
+These operations require root, on an emulator too. Emulator images with Google Play do not allow it.
 
 - `reliability oom-adj`
+- `reliability sigquit`
+- `reliability compile --mode reset` before Android 14
 - `reliability pull anr`
 - `reliability pull tombstones`
 - `reliability pull dropbox`
@@ -230,7 +233,7 @@ example, an unsupported `reliability compile --mode`) instead include field-leve
 with status `1`, including with `--json`. Correct the rejected arguments before retrying; JSON
 output preserves the daemon's validation details and diagnostic ID. The
 [installation guide](https://alehkot.github.io/android-emu-agent/installation/#troubleshooting)
-lists every error code and its next action.
+lists the common error codes and their next actions.
 
 ## Understand the Architecture
 

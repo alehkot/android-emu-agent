@@ -8,7 +8,7 @@ Android Emu Agent is a daemon-first Android automation system designed for LLM-d
 implements an **Observe-Act-Verify** loop:
 
 1. **Observe:** Capture a compact UI snapshot with interactive elements only.
-2. **Act:** Issue commands using ephemeral element references (e.g., `^a1`).
+2. **Act:** Issue commands using ephemeral element references (e.g., `^g1a1`).
 3. **Verify:** Re-snapshot to confirm the state change.
 
 ### Key Technologies
@@ -24,17 +24,17 @@ implements an **Observe-Act-Verify** loop:
 
 ## Core Concepts
 
-### Ephemeral Refs (`^a1`, `^a2`)
+### Ephemeral Refs (`^g1a1`, `^g1a2`)
 
-Deterministic handles generated for each UI snapshot. They are stable only within a specific
-"generation" of a session. If a ref is used after a new snapshot is taken, the system may report
+Handles generated for each UI snapshot; `g1` is the snapshot generation. A ref of an older snapshot
+works, with a warning, only while its element is still on the screen. Otherwise it returns
 `ERR_STALE_REF`.
 
 ### Locator Bundles
 
-When a ref is created, the system captures multiple fallback strategies (Resource ID, Content
-Description, Text, Bounds, Ancestry Hash) to ensure reliable re-resolution if the UI slightly
-shifts.
+Each ref stores what the snapshot showed of its element (class, resource ID, content description,
+text, bounds). Before an action, the daemon looks for that element on the current screen and acts
+only if exactly one element matches.
 
 ### Snapshot Generations
 
