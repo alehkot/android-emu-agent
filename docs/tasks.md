@@ -49,15 +49,19 @@ android-emu-agent task validate checkout-smoke.aea
 Validation checks parser syntax, required arguments, supported operations, and the compiled task
 shape. Every step and verifier is also checked against the daemon's request model, including field
 types and snapshot modes. For example, a JSON wait with `"timeout_ms": "later"` is rejected with
-`ERR_TASK_INVALID` and the field location before any step runs. Existing supported type conversions,
-such as a numeric string timeout, remain accepted.
+`ERR_TASK_INVALID` and the field location before any step runs. A numeric string is accepted as a
+timeout.
 
-Action targets and nonempty swipe containers are also checked with the same selector parser used
-at runtime. Malformed expressions, such as `tap coords:bad`, fail preflight with their task field
+A key or option that the step does not have is an error too, so that a typo cannot switch off a
+check: `timeout=5` instead of `timeout_ms=5000` fails with `steps[1]: unknown key 'timeout'` and a
+list of the keys to use.
+
+Action targets and nonempty swipe containers are also checked with the same selector parser used at
+runtime. Malformed expressions, such as `tap coords:bad`, fail preflight with their task field
 location. Coordinate targets remain valid for tap/long-tap/set-text/clear, but cannot identify a
-swipe container, including inside a fallback chain. Snapshot refs are checked only as syntax;
-their existence and freshness are still resolved at execution time. Valid selector fallbacks,
-quoted labels, and full-screen swipes remain supported.
+swipe container, including inside a fallback chain. Snapshot refs are checked only as syntax; their
+existence and freshness are still resolved at execution time. Valid selector fallbacks, quoted
+labels, and full-screen swipes remain supported.
 
 `task run` performs the same whole-task preflight before dispatching its first action, including
 when `--continue-on-failure` is set. Invalid fields in a later step, an attached verifier, or a
@@ -91,23 +95,18 @@ first failed action or verifier.
 
 ### Long-running tasks
 
-The daemon returns one report after all sequential steps and verifiers finish. For a task that may
-take longer than ten seconds, explicitly allow a longer HTTP response wait:
+The daemon returns one report after all steps and verifiers finish. `task run` waits up to 300
+seconds for it. Allow more time for a longer task:
 
 ```bash
-android-emu-agent task run examples/tasks/login-flow.aea --session <session-id> --http-timeout-seconds 120 --json
+android-emu-agent task run examples/tasks/login-flow.aea --session <session-id> --http-timeout-seconds 900 --json
 ```
 
-`--http-timeout-seconds` accepts a finite positive number of seconds (default: `10`). Choose a
-budget covering the full sequence, including attached and final verifiers and device I/O, not just
-the longest individual wait. It changes only the run request's HTTP read timeout; connection, write,
-pool, and daemon-startup health checks retain their existing timeouts. Validation commands and
-per-condition `timeout_ms` values are unchanged.
+Choose a value that covers the full sequence, including the verifiers, not just the longest wait. It
+does not change the `timeout_ms` of a wait or verifier.
 
-This is an HTTP inactivity timeout, not a total task deadline or a cancellation mechanism. A
-transport timeout can leave the daemon still executing the task. The CLI does not automatically
-replay a possibly delivered task; inspect device state before deciding whether to run it again. The
-timeout is not automatically inferred from the task.
+The limit ends only the waiting, not the task: after `ERR_DAEMON_TIMEOUT` the daemon can still be
+running it. Check the state of the device before you run the task again.
 
 ## Verify the Result
 
@@ -117,8 +116,8 @@ with code `0` on success and `1` when a step or verifier fails, in both human an
 modes. The complete failure report is printed before exiting. `--continue-on-failure` continues
 collecting results, including the remaining attached verifiers after a verifier fails. The first
 failure remains the report's primary failure even if later checks pass or also fail. Attached
-verifiers are still skipped when their step's own operation fails; later steps and final verifiers continue.
-The flag does not turn a failed run into a successful exit.
+verifiers are still skipped when their step's own operation fails; later steps and final verifiers
+continue. The flag does not turn a failed run into a successful exit.
 
 After a failed run, capture evidence before changing the screen:
 
@@ -186,11 +185,11 @@ tap text:"Continue" || id:com.example:id/continue
 verify exists text:"Welcome" timeout_ms=5000
 ```
 
-For `exists` and `gone`, task waits and verifiers accept snapshot refs or direct element
-selectors, including quoted values, regexes, and compound state filters such as
-`text:"Welcome" enabled:true`. Coordinate selectors and `||` fallback chains are rejected during
-validation, before any device actions run. JSON tasks can use the same selector expression in
-`ref`, or a `selector` dictionary with string and boolean values.
+For `exists` and `gone`, task waits and verifiers accept snapshot refs or direct element selectors,
+including quoted values, regexes, and compound state filters such as `text:"Welcome" enabled:true`.
+Coordinate selectors and `||` fallback chains are rejected during validation, before any device
+actions run. JSON tasks can use the same selector expression in `ref`, or a `selector` dictionary
+with string and boolean values.
 
 `expect` adds a final task-level verifier:
 
@@ -231,14 +230,16 @@ and credentials with values from your app.
 
 ## Troubleshoot
 
-| Symptom                     | Likely cause                                  | Next action                                                            |
-| --------------------------- | --------------------------------------------- | ---------------------------------------------------------------------- |
-| `ERR_TASK_SCRIPT_INVALID`   | The parser rejected a script line             | Fix the reported line and rerun `task validate`.                       |
-| `ERR_TASK_INVALID`          | The compiled task shape is invalid            | Check required fields such as `ref`, `text`, `package`, or `activity`. |
-| `ERR_TASK_UNSUPPORTED_STEP` | A command is not part of the task harness     | Use only supported action, wait, app, and UI operations.               |
-| `ERR_NOT_FOUND`             | The selector did not match the current screen | Capture a fresh snapshot and update the selector.                      |
-| `ERR_TIMEOUT`               | A wait or verifier did not complete           | Check the screen state or increase `timeout_ms`.                       |
-| `ERR_EXPECTATION_FAILED`    | A final expectation failed                    | Inspect the failure payload and capture artifacts before retrying.     |
+| Symptom                     | Likely cause                                  | Next action                                                             |
+| --------------------------- | --------------------------------------------- | ----------------------------------------------------------------------- |
+| `ERR_TASK_SCRIPT_INVALID`   | The parser rejected a script line             | Fix the reported line and rerun `task validate`.                        |
+| `ERR_TASK_INVALID`          | A key, value, or selector is invalid          | Fix the field that the message names.                                   |
+| `ERR_TASK_UNSUPPORTED_STEP` | A command is not part of the task harness     | Use only supported action, wait, app, and UI operations.                |
+| `ERR_NOT_FOUND`             | The selector did not match the current screen | Capture a fresh snapshot and update the selector.                       |
+| `ERR_TIMEOUT`               | A wait or verifier did not complete           | Check the screen state or increase `timeout_ms`.                        |
+| `ERR_TASK_STEP_FAILED`      | A step stopped with an unexpected error       | Check `device list` and take a snapshot: the step may have run in part. |
+| `ERR_DAEMON_TIMEOUT`        | The task took longer than the CLI waits       | Check the device, then raise `--http-timeout-seconds`.                  |
+| `ERR_EXPECTATION_FAILED`    | A final expectation failed                    | Inspect the failure payload and capture artifacts before retrying.      |
 
 ### Nonfinite swipe distances
 

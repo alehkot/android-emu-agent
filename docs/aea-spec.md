@@ -41,7 +41,7 @@ A script is invalid when it contains no steps and no final verifiers.
 | ----------- | ------------------------------------------------------------------------------------ | ------------------------------------------------ |
 | Comments    | `#` starts a comment outside single or double quotes.                                | `tap text:"Pay #1" # comment`                    |
 | Quoting     | Single or double quotes preserve spaces.                                             | `description "Open checkout and verify payment"` |
-| Options     | Options start with an unquoted `key=` prefix.                                        | `wait idle timeout_ms="5000"`                    |
+| Options     | Options start with an unquoted `key=` prefix. An unknown key is an error.            | `wait idle timeout_ms="5000"`                    |
 | Option keys | `-` normalizes to `_`.                                                               | `duration-ms=300` becomes `duration_ms`.         |
 | Booleans    | `true` and `false` become booleans.                                                  | `wait_debugger=true`                             |
 | Numbers     | Numeric coercion applies to `timeout_ms`, `duration_ms`, `duration`, and `distance`. | `distance=0.8`                                   |
@@ -63,8 +63,7 @@ expect text "timeout_ms=5000" timeout_ms=1000
 Malformed numeric options on swipe, wait, verify, and expect lines report `ERR_TASK_SCRIPT_INVALID`
 with the source file, line number, and option name. Millisecond options and `duration` require
 integer syntax; `distance` requires a finite number (not `nan`, `inf`, or an overflowing exponent).
-Validation and execution reject these scripts before any device action runs. Valid numeric
-conversions and runtime range checks are unchanged.
+Validation and execution reject these scripts before any device action runs.
 
 Selector-like tokens are recognized when they start with one of these prefixes:
 
@@ -167,11 +166,11 @@ wait exists text:"Payment" timeout_ms=5000
 wait gone text:"Loading" timeout_ms=10000
 ```
 
-`exists` and `gone` accept a snapshot ref or one element selector, including quoted values,
-regex selectors, and compound boolean state filters such as `text:"Payment" enabled:true`.
-The compiled `ref` string is normalized to a selector dictionary before dispatch unless it is a
-snapshot ref. Coordinates and `||` fallback chains are action targets, not wait conditions;
-using either in a wait or verifier fails task validation before any steps run.
+`exists` and `gone` accept a snapshot ref or one element selector, including quoted values, regex
+selectors, and compound boolean state filters such as `text:"Payment" enabled:true`. The compiled
+`ref` string is normalized to a selector dictionary before dispatch unless it is a snapshot ref.
+Coordinates and `||` fallback chains are action targets, not wait conditions; using either in a wait
+or verifier fails task validation before any steps run.
 
 ### UI Steps
 
@@ -203,10 +202,10 @@ A `verify` line before any step is invalid.
 
 ## Selector Values
 
-Script selector expressions use the same parser as action targets. Actions support the forms
-below; `wait`, `verify`, and `expect` conditions support the single-element forms and snapshot
-refs, but not coordinates or `||` fallback chains. Snapshot refs use `^g<generation>a<element>`;
-copy the complete token from the latest snapshot. Common forms:
+Script selector expressions use the same parser as action targets. Actions support the forms below;
+`wait`, `verify`, and `expect` conditions support the single-element forms and snapshot refs, but
+not coordinates or `||` fallback chains. Snapshot refs use `^g<generation>a<element>`; copy the
+complete token from the latest snapshot. Common forms:
 
 ```text
 ^g1a1
@@ -248,8 +247,7 @@ Selector values lose only their matching outer quote pair. For example, `tap tex
 the trailing apostrophe, and `tap text:"'Accept'" enabled:true` selects the label `'Accept'`,
 including both apostrophes. Use double quotes around literal apostrophes or single quotes around
 literal double quotes. The same rule applies to action targets, swipe containers, and
-`wait`/`verify`/`expect` element selectors. Empty quoted values are still invalid; this does not
-introduce additional escape processing.
+`wait`/`verify`/`expect` element selectors. Empty quoted values are invalid.
 
 ## Compiled Shape
 
@@ -274,11 +272,11 @@ Compiles to this task shape:
   "session_id": "s-abc123",
   "steps": [
     { "app": "launch", "package": "com.example.app" },
-    { "wait": "exists", "ref": "text:Sign in", "timeout_ms": 5000 },
+    { "wait": "exists", "ref": "text:\"Sign in\"", "timeout_ms": 5000 },
     {
       "action": "tap",
-      "ref": "text:Sign in || id:com.example:id/login",
-      "verify": [{ "type": "exists", "ref": "text:Email" }]
+      "ref": "text:\"Sign in\" || id:com.example:id/login",
+      "verify": [{ "type": "exists", "ref": "text:\"Email\"" }]
     },
     { "action": "set_text", "ref": "id:com.example:id/email", "text": "agent@example.com" }
   ],
@@ -299,20 +297,21 @@ Validation checks:
 - Script syntax.
 - Required command arguments.
 - Supported task operations.
-- Compiled task shape.
+- Keys and options: an unknown one is an error.
+- Types of the values, and selector syntax.
 
 Validation does not contact a device and does not confirm that selectors exist on the target screen.
 
 ## Error Codes
 
-| Error code                  | Meaning                                                          | Recovery                                                             |
-| --------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `ERR_TASK_SCRIPT_INVALID`   | The line-oriented parser rejected the script.                    | Fix the reported line and run `task validate` again.                 |
-| `ERR_TASK_INVALID`          | The compiled JSON task shape is invalid.                         | Fix required fields such as `ref`, `text`, `package`, or `activity`. |
-| `ERR_TASK_UNSUPPORTED_STEP` | The task uses an unsupported action, wait, app, or UI operation. | Use the supported command forms in this specification.               |
-| `ERR_NOT_FOUND`             | A selector did not match during execution.                       | Capture a fresh snapshot and update the selector.                    |
-| `ERR_TIMEOUT`               | A wait or verifier did not complete before timeout.              | Check actual state or increase `timeout_ms`.                         |
-| `ERR_EXPECTATION_FAILED`    | A final expectation failed.                                      | Inspect the failure payload and collect artifacts before retrying.   |
+| Error code                  | Meaning                                                          | Recovery                                                           |
+| --------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `ERR_TASK_SCRIPT_INVALID`   | The line-oriented parser rejected the script.                    | Fix the reported line and run `task validate` again.               |
+| `ERR_TASK_INVALID`          | A key, value, or selector of the compiled task is invalid.       | Fix the field that the message names.                              |
+| `ERR_TASK_UNSUPPORTED_STEP` | The task uses an unsupported action, wait, app, or UI operation. | Use the supported command forms in this specification.             |
+| `ERR_NOT_FOUND`             | A selector did not match during execution.                       | Capture a fresh snapshot and update the selector.                  |
+| `ERR_TIMEOUT`               | A wait or verifier did not complete before timeout.              | Check actual state or increase `timeout_ms`.                       |
+| `ERR_EXPECTATION_FAILED`    | A final expectation failed.                                      | Inspect the failure payload and collect artifacts before retrying. |
 
 ## Minimal Example
 

@@ -129,6 +129,7 @@ from android_emu_agent.errors import (
     not_found_error,
     session_expired_error,
     stale_ref_error,
+    task_step_failed_error,
 )
 from android_emu_agent.files.manager import FileMatch
 from android_emu_agent.reliability.manager import DEFAULT_EVENTS_PATTERN, TRIM_LEVELS, require_root
@@ -1283,6 +1284,10 @@ async def _dispatch_task_call(call: TaskCall) -> dict[str, Any]:
             raise _unsupported_task_call(call)
     except AgentError as exc:
         return _agent_error_payload(exc)
+    except Exception as exc:
+        # The steps before this one have run, and the report must still say so.
+        logger.exception("task_step_failed", kind=call.kind, operation=call.operation)
+        return _agent_error_payload(task_step_failed_error(call.kind, call.operation, repr(exc)))
     return _task_endpoint_payload(call, response)
 
 

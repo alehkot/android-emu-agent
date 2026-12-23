@@ -692,6 +692,19 @@ def debug_not_attached_error(session_id: str) -> AgentError:
     )
 
 
+def task_step_failed_error(kind: str, operation: str, reason: str) -> AgentError:
+    """Create error for a task step that failed in a way no handler expected."""
+    return AgentError(
+        code="ERR_TASK_STEP_FAILED",
+        message=f"Unexpected error in {kind} {operation}: {reason}",
+        context={"kind": kind, "operation": operation, "reason": reason},
+        remediation=(
+            "Check 'device list' and take a new snapshot: the step may have run in part. "
+            "The daemon log has the details."
+        ),
+    )
+
+
 def skill_source_not_found_error() -> AgentError:
     """Create error for a missing bundled Agent Skill payload."""
     return AgentError(

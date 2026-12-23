@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from android_emu_agent.errors import AgentError
 from android_emu_agent.tasks import TaskCall, TaskManager
+
+EXAMPLES = sorted((Path(__file__).parents[2] / "examples" / "tasks").glob("*.aea"))
 
 
 def test_task_script_parses_to_existing_task_spec_shape() -> None:
@@ -197,6 +200,36 @@ def test_task_validate_rejects_unsupported_operations() -> None:
         manager.validate({"steps": [{"action": "pinch", "ref": "^g1a1"}]})
 
     assert exc_info.value.code == "ERR_TASK_UNSUPPORTED_STEP"
+
+
+@pytest.mark.parametrize(
+    ("spec", "where"),
+    [
+        ({"steps": [{"action": "home"}], "verifers": []}, "task: unknown key 'verifers'"),
+        ({"steps": [{"action": "home", "verfy": []}]}, "steps[1]: unknown key 'verfy'"),
+        ({"steps": [{"wait": "idle", "timeout": 9}]}, "steps[1]: unknown key 'timeout'"),
+        (
+            {"verifiers": [{"type": "idle", "timout_ms": 9}]},
+            "verifiers[1]: unknown key 'timout_ms'",
+        ),
+        ({"steps": [{"action": "home", "verify": [], "verifiers": []}]}, "steps[1]: use either"),
+        ("set-text id:x hello user=bob", "steps[1]: unknown key 'user'"),
+        ("swipe up speed=3", "steps[1]: unknown key 'speed'"),
+    ],
+)
+def test_misspelled_keys_are_rejected(spec: dict[str, Any] | str, where: str) -> None:
+    """A dropped check or timeout would let the task pass."""
+    manager = TaskManager()
+    with pytest.raises(AgentError) as exc_info:
+        manager.validate(manager.parse_script(spec) if isinstance(spec, str) else spec)
+    assert exc_info.value.code == "ERR_TASK_INVALID"
+    assert exc_info.value.message.startswith(where)
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.name)
+def test_example_scripts_are_valid(path: Path) -> None:
+    manager = TaskManager()
+    assert manager.validate(manager.parse_script(path.read_text()))["status"] == "done"
 
 
 @pytest.mark.parametrize(

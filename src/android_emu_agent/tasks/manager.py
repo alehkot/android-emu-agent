@@ -63,6 +63,22 @@ _TASK_REQUEST_MODELS: dict[tuple[str, str], type[RequestModel]] = {
     ("ui", "snapshot"): SnapshotRequest,
 }
 
+_TASK_KEYS = {"name", "description", "session_id", "steps", "verifiers"}
+_STEP_KEYS = {"name", "kind", "operation", "op", "verify", "verifiers"}
+_VERIFIER_KEYS = {"name", "type"}
+# Spellings that _payload_for accepts besides the fields of the request model.
+_SELECTOR_KEYS = {
+    *("text", "text_contains", "textContains"),
+    *("id", "resource_id", "resourceId", "id_matches", "resourceIdMatches"),
+    *("desc", "description", "desc_contains", "descriptionContains"),
+    *("class", "class_name", "className"),
+}
+_SHORTHAND_KEYS = {
+    ("action", "swipe"): {"duration"},
+    ("wait", "exists"): _SELECTOR_KEYS,
+    ("wait", "gone"): _SELECTOR_KEYS,
+}
+
 
 @dataclass(frozen=True)
 class TaskCall:
@@ -237,6 +253,7 @@ class TaskManager:
     def _normalize_spec(self, spec: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(spec, Mapping):
             raise self._invalid("Task spec must be a JSON object")
+        self._reject_unknown_keys(spec, _TASK_KEYS, source_label="task")
 
         steps_value = spec.get("steps", [])
         verifiers_value = spec.get("verifiers", [])
@@ -268,6 +285,10 @@ class TaskManager:
 
     def _normalize_step(self, step: Mapping[str, Any], *, index: int) -> dict[str, Any]:
         kind, operation = self._step_kind_operation(step)
+        keys = {kind, *_STEP_KEYS, *self._operation_keys(kind, operation)}
+        self._reject_unknown_keys(step, keys, source_label=f"steps[{index}]")
+        if "verify" in step and "verifiers" in step:
+            raise self._invalid(f"steps[{index}]: use either 'verify' or 'verifiers'")
         verifiers_value = step.get("verify", step.get("verifiers", []))
         if not isinstance(verifiers_value, Sequence) or isinstance(verifiers_value, (str, bytes)):
             raise self._invalid(f"steps[{index}].verify must be a list")
@@ -297,6 +318,8 @@ class TaskManager:
         operation = self._required_string(verifier, "type", source_label=source_label)
         if operation not in WAIT_OPERATIONS:
             raise self._unsupported(f"Unsupported verifier type: {operation}")
+        keys = _VERIFIER_KEYS | self._operation_keys("wait", operation)
+        self._reject_unknown_keys(verifier, keys, source_label=source_label)
         normalized = {
             "index": index,
             "name": self._optional_string(verifier, "name") or f"verify:{operation}",
@@ -306,6 +329,28 @@ class TaskManager:
         self._validate_wait_source(normalized, source_label=source_label)
         self._validate_request(normalized, kind="wait", source_label=source_label)
         return normalized
+
+    @staticmethod
+    def _operation_keys(kind: str, operation: str) -> set[str]:
+        """Return the keys that an operation takes."""
+        fields = _TASK_REQUEST_MODELS[kind, operation].model_fields.keys() - {"session_id"}
+        return fields | _SHORTHAND_KEYS.get((kind, operation), set())
+
+    @staticmethod
+    def _reject_unknown_keys(
+        source: Mapping[str, Any], known: set[str], *, source_label: str
+    ) -> None:
+        """Refuse a misspelled key: a check or timeout that is ignored makes the task pass."""
+        if unknown := sorted(source.keys() - known):
+            raise AgentError(
+                code="ERR_TASK_INVALID",
+                message=f"{source_label}: unknown key '{unknown[0]}'",
+                context={"unknown": unknown, "supported": sorted(known)},
+                remediation=(
+                    f"Use one of: {', '.join(sorted(known))}. In an .aea script, word=value is "
+                    "an option; put it in quotes to use it as text."
+                ),
+            )
 
     def _validate_request(
         self, normalized: dict[str, Any], *, kind: str, source_label: str
@@ -597,7 +642,7 @@ class TaskManager:
             code="ERR_TASK_INVALID",
             message=message,
             context={},
-            remediation="Fix the task JSON and run 'task validate' before running it.",
+            remediation="Fix the task file and run 'task validate' before running it.",
         )
 
     @staticmethod

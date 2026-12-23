@@ -135,6 +135,26 @@ def test_task_run_endpoint_dispatches_wait_verifier() -> None:
     device.assert_called_with(text="Ready")
 
 
+def test_task_keeps_finished_steps_when_a_later_step_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unexpected error in one step must not hide what the others already did."""
+    from android_emu_agent.daemon import server
+
+    monkeypatch.setattr(server, "action_home", AsyncMock(side_effect=ZeroDivisionError("boom")))
+    steps = [{"action": "back"}, {"action": "home"}]
+
+    with _client_with_core(MagicMock()) as client:
+        response = client.post(
+            "/tasks/run", json={"session_id": "s-abc123", "task": {"steps": steps}}
+        )
+
+    data = response.json()
+    assert [step["passed"] for step in data["steps"]] == [True, False]
+    assert data["steps"][1]["response"]["error"]["code"] == "ERR_TASK_STEP_FAILED"
+    assert "boom" in data["steps"][1]["response"]["error"]["message"]
+
+
 def test_task_verifier_times_out_before_stalled_observation_finishes() -> None:
     """A blocked verifier must fail the task without dispatching later verifiers."""
     release = threading.Event()
