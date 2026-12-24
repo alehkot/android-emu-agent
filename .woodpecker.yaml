@@ -16,7 +16,7 @@ steps:
     commands:
       - mkdir -p .ci-output
       - git clone --quiet --no-checkout git@github.com:alehkot/build-scripts.git .ci-output/build-scripts
-      - git -C .ci-output/build-scripts checkout --quiet --detach f0bf333270639b4e26f8d6442d083dde0e2ca008
+      - git -C .ci-output/build-scripts checkout --quiet --detach b0ae929c203b9223b59db5624ee40870e3abdd22
       - bash .ci-output/build-scripts/run.sh caffeinate -i bash .ci/check.sh
 
   - name: commit-comment
