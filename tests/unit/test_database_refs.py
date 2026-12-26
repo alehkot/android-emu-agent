@@ -81,6 +81,9 @@ async def test_connect_gives_back_the_space_of_ended_sessions(tmp_path: Path) ->
     path = tmp_path / "state" / "state.db"
     database = Database(path)
     await database.connect()
+    # Leave deleted text for VACUUM to remove even on builds that erase it by default.
+    async with database.transaction() as connection:
+        await connection.execute("PRAGMA secure_delete = OFF")
     await database.save_refs("s-1", 1, [{"ref": f"^g1a{n}", "text": "secret"} for n in range(2000)])
     await database.delete_session("s-1")
     await database.disconnect()

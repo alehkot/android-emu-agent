@@ -5,6 +5,7 @@
     "**/node_modules/**",
     "**/.venv/**",
     "**/.git/**",
+    "**/.ci-output/**",
     "**/.pytest_cache/**",
     "**/.ruff_cache/**",
     "**/.mypy_cache/**",
