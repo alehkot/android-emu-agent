@@ -316,9 +316,8 @@ class WaitEngine:
         current = info.get("activity", "")
         return pattern in current
 
-    def _check_exists(
-        self, device: u2.Device, target: Mapping[str, str | bool] | LocatorBundle
-    ) -> bool:
+    # uiautomator2 3.13 types "selector" separately. Keep str | bool on the public wait methods.
+    def _check_exists(self, device: u2.Device, target: Mapping[str, Any] | LocatorBundle) -> bool:
         """Check if element exists."""
         if isinstance(target, LocatorBundle):
             return bool(find_on_screen(device, target))
