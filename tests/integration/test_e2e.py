@@ -125,6 +125,18 @@ def test_login_flow(phone: Phone) -> None:
     assert phone.last_pressed() == "Sign In"
 
 
+def test_wait_selectors_match_text_and_button_state(phone: Phone, tmp_path: Path) -> None:
+    phone.open(0)
+    script = tmp_path / "wait.aea"
+    script.write_text(
+        'wait text "Sign" timeout_ms=3000\n'
+        'wait exists text:"Sign In" enabled:true timeout_ms=3000\n'
+        'wait gone text:"Sign In" enabled:false timeout_ms=3000\n'
+    )
+    report = phone.ok("task", "run", str(script), "--session", phone.session, "--json")
+    assert report["passed"]
+
+
 def test_stale_ref_still_presses_a_button_that_is_on_screen(phone: Phone) -> None:
     phone.open(1)
     ref = phone.refs()["Next"]

@@ -7,8 +7,35 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from uiautomator2 import Selector
 
 from android_emu_agent.actions.wait import WaitEngine
+
+
+@pytest.mark.asyncio
+async def test_wait_text_reuses_selectors_but_checks_each_poll() -> None:
+    device = MagicMock()
+    device.return_value.exists.side_effect = [False, False, True]
+
+    result = await WaitEngine(poll_interval=0).wait_text(device, "Ready", timeout=1)
+
+    assert result.success
+    first, fallback, second = [call.kwargs["selector"] for call in device.call_args_list]
+    assert first == Selector(text="Ready")
+    assert fallback == Selector(textContains="Ready")
+    assert first is second
+
+
+@pytest.mark.asyncio
+async def test_wait_gone_rejects_unknown_selector_instead_of_reporting_absence() -> None:
+    device = MagicMock()
+
+    result = await WaitEngine().wait_gone(device, {"txt": "Ready"}, timeout=0.5)
+
+    assert not result.success
+    assert result.error is not None
+    assert result.error.code == "ERR_INVALID_SELECTOR"
+    device.assert_not_called()
 
 
 def test_wait_idle_uses_device_primitive_when_available() -> None:

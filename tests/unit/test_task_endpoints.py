@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import Response
+from uiautomator2 import Selector
 
 from android_emu_agent.actions.executor import ActionExecutor
 from android_emu_agent.actions.wait import WaitEngine
@@ -132,7 +133,7 @@ def test_task_run_endpoint_dispatches_wait_verifier() -> None:
     assert data["status"] == "done"
     assert data["passed"] is True
     assert data["verifiers"][0]["operation"] == "exists"
-    device.assert_called_with(text="Ready")
+    device.assert_called_with(selector=Selector(text="Ready"))
 
 
 def test_task_keeps_finished_steps_when_a_later_step_raises(
@@ -191,7 +192,7 @@ def test_task_verifier_times_out_before_stalled_observation_finishes() -> None:
         assert data["passed"] is False
         assert len(data["verifiers"]) == 1
         assert data["verifiers"][0]["response"]["error"]["code"] == "ERR_TIMEOUT"
-        device.assert_called_once_with(text="Ready")
+        device.assert_called_once_with(selector=Selector(text="Ready"))
     finally:
         release.set()
         try:
@@ -460,7 +461,7 @@ def test_json_task_nonfinite_swipe_distance_is_rejected_before_actions(
 def test_task_script_wait_selector_executes(
     scope: str, operation: str, target: str, kwargs: dict[str, str | bool]
 ) -> None:
-    """All task condition scopes must reach the device with parsed selector kwargs."""
+    """All task condition scopes must pass the parsed selector to the device."""
     device = MagicMock()
     device.return_value.exists.return_value = operation == "exists"
     prefix = "" if scope == "wait" else "home\n"
@@ -473,7 +474,7 @@ def test_task_script_wait_selector_executes(
 
     assert response.status_code == 200
     assert response.json()["passed"] is True
-    device.assert_called_once_with(**kwargs)
+    device.assert_called_once_with(selector=Selector(**kwargs))
 
 
 PAY_BUTTON = {
@@ -572,7 +573,7 @@ def test_task_condition_preserves_trailing_apostrophe(scope: str, operation: str
 
     assert response.status_code == 200
     assert response.json()["passed"] is True
-    device.assert_called_once_with(text="James'", enabled=True)
+    device.assert_called_once_with(selector=Selector(text="James'", enabled=True))
 
 
 def test_task_tap_selects_quoted_label_instead_of_unquoted_neighbor() -> None:

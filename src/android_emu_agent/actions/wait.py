@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -23,7 +24,7 @@ logger = structlog.get_logger()
 
 # Errors that can never become true by waiting: an unknown selector key or a bad call
 # raises the same way on every poll, so retrying just burns the caller's timeout.
-FATAL_POLL_ERRORS = (TypeError, AttributeError, KeyError)
+FATAL_POLL_ERRORS = (TypeError, AttributeError, KeyError, ReferenceError)
 
 
 class WaitCondition(Enum):
@@ -196,7 +197,7 @@ class WaitEngine:
         """Wait for an element, given as selector kwargs or as a ref's locator, to exist."""
         return await self._poll_condition(
             device,
-            predicate=lambda: self._check_exists(device, target),
+            predicate=self._exists_predicate(device, target),
             timeout=timeout,
             error_message=f"Element not found: {self._describe(target)}",
             remediation="Element may not appear; check selector",
@@ -209,9 +210,10 @@ class WaitEngine:
         timeout: float | None = None,
     ) -> WaitResult:
         """Wait for an element, given as selector kwargs or as a ref's locator, to disappear."""
+        exists = self._exists_predicate(device, target)
         return await self._poll_condition(
             device,
-            predicate=lambda: not self._check_exists(device, target),
+            predicate=lambda: not exists(),
             timeout=timeout,
             error_message=f"Element still present: {self._describe(target)}",
             remediation="Element may be persistent; try different approach",
@@ -224,9 +226,11 @@ class WaitEngine:
         timeout: float | None = None,
     ) -> WaitResult:
         """Wait for text to appear on screen."""
+        exact = self._exists_predicate(device, {"text": text})
+        contains = self._exists_predicate(device, {"textContains": text})
         return await self._poll_condition(
             device,
-            predicate=lambda: self._check_text(device, text),
+            predicate=lambda: exact() or contains(),
             timeout=timeout,
             error_message=f"Text not found: '{text}'",
             remediation="Text may not appear; check for typos or case sensitivity",
@@ -316,17 +320,23 @@ class WaitEngine:
         current = info.get("activity", "")
         return pattern in current
 
-    # uiautomator2 3.13 types "selector" separately. Keep str | bool on the public wait methods.
-    def _check_exists(self, device: u2.Device, target: Mapping[str, Any] | LocatorBundle) -> bool:
-        """Check if element exists."""
+    @staticmethod
+    def _exists_predicate(
+        device: u2.Device, target: Mapping[str, str | bool] | LocatorBundle
+    ) -> Callable[[], bool]:
+        """Reuse the selector while checking the current screen on every poll."""
         if isinstance(target, LocatorBundle):
-            return bool(find_on_screen(device, target))
-        return bool(device(**target).exists())
+            return lambda: bool(find_on_screen(device, target))
+
+        # Build on the first poll so invalid filters go through the usual error handling.
+        @cache
+        def selector() -> u2.Selector:
+            from uiautomator2 import Selector
+
+            return Selector(**target)
+
+        return lambda: bool(device(selector=selector()).exists())
 
     @staticmethod
     def _describe(target: Mapping[str, str | bool] | LocatorBundle) -> str:
         return target.ref if isinstance(target, LocatorBundle) else str(target)
-
-    def _check_text(self, device: u2.Device, text: str) -> bool:
-        """Check if text exists on screen."""
-        return bool(device(text=text).exists()) or bool(device(textContains=text).exists())
