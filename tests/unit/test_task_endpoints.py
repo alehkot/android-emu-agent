@@ -21,6 +21,10 @@ from android_emu_agent.tasks import TaskCall, TaskManager
 from android_emu_agent.ui.ref_resolver import RefResolver
 from tests.conftest import screen
 
+# These waits pass on their first poll, so a long limit costs nothing. A short one fails
+# when a garbage collection or a busy CI runner stalls that poll.
+PASSING_WAIT_MS = 5000
+
 
 @dataclass
 class DummySession:
@@ -465,7 +469,7 @@ def test_task_script_wait_selector_executes(
     device = MagicMock()
     device.return_value.exists.return_value = operation == "exists"
     prefix = "" if scope == "wait" else "home\n"
-    script = f"{prefix}{scope} {operation} {target} timeout_ms=100"
+    script = f"{prefix}{scope} {operation} {target} timeout_ms={PASSING_WAIT_MS}"
 
     with _client_with_core(device) as client:
         response = client.post(
@@ -494,7 +498,7 @@ def test_task_script_wait_snapshot_ref_still_resolves(scope: str, operation: str
     device = MagicMock()
     device.dump_hierarchy.return_value = screen(*([PAY_BUTTON] if operation == "exists" else []))
     prefix = "" if scope == "wait" else "home\n"
-    script = f"{prefix}{scope} {operation} ^g1a1 timeout_ms=100"
+    script = f"{prefix}{scope} {operation} ^g1a1 timeout_ms={PASSING_WAIT_MS}"
 
     with _client_with_core(device) as client:
         server.app.state.core.ref_resolver.store_refs("s-abc123", 1, [PAY_BUTTON])
@@ -529,7 +533,12 @@ def test_wait_gone_on_a_ref_tells_the_element_from_its_text(
     with _client_with_core(device) as client:
         server.app.state.core.ref_resolver.store_refs("s-abc123", 1, snapshot)
         response = client.post(
-            "/wait/gone", json={"session_id": "s-abc123", "ref": "^g1a1", "timeout_ms": 50}
+            "/wait/gone",
+            json={
+                "session_id": "s-abc123",
+                "ref": "^g1a1",
+                "timeout_ms": PASSING_WAIT_MS if gone else 50,
+            },
         )
 
     assert (response.json()["status"] == "done") is gone
@@ -564,7 +573,7 @@ def test_task_condition_preserves_trailing_apostrophe(scope: str, operation: str
     device = MagicMock()
     device.return_value.exists.return_value = operation == "exists"
     prefix = "" if scope == "wait" else "home\n"
-    script = f'{prefix}{scope} {operation} text:"James\'" enabled:true timeout_ms=100'
+    script = f'{prefix}{scope} {operation} text:"James\'" enabled:true timeout_ms={PASSING_WAIT_MS}'
 
     with _client_with_core(device) as client:
         response = client.post(
